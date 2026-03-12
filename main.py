@@ -3,16 +3,20 @@ Project path: main.py
 
 R75 Automated Trading System — Main Entry Point
 =================================================
-Month 1 deliverable: connection, candle streaming, closed-candle detection.
+Month 2 deliverable: data integrity validation integrated into bootstrap,
+reconnection with candle handler reset and re-bootstrap.
 
-Startup sequence (Section 9.1 — Month 1 scope):
+Startup sequence (Section 9.1 — Month 2 scope):
   1. Load and validate configuration
-  2. Configure structured logging — file + console simultaneously
+  2. Configure structured logging
   3. Initialise candle handler and PO3 session calculator
   4. Connect to Deriv WebSocket
   5. Authorize and validate account type
-  6. Subscribe to all streams
-  7. Enter receive loop — log all events
+  6. Subscribe to all streams — triggers historical batch delivery
+  7. Validate data integrity on each historical batch (Section 7.4)
+     Halt if any critical issue is found
+  8. Enter receive loop — log all events
+  On reconnect: reset candle handler, re-bootstrap, re-validate integrity
 
 Logging architecture (Section 5.6):
   structlog is bridged through Python stdlib logging so two handlers
@@ -40,8 +44,9 @@ import structlog
 from dotenv import load_dotenv
 
 from src.connection.deriv_client   import DerivClient
-from src.connection.candle_handler import CandleHandler
+from src.connection.candle_handler import CandleHandler, GRAN_TO_LABEL
 from src.connection.po3_session    import PO3SessionCalculator
+from src.data.integrity            import validate_candle_data, has_critical_issues, format_issues
 
 # ── Load environment ──────────────────────────────────────────────────────────
 load_dotenv()
@@ -307,7 +312,7 @@ async def main():
     configure_logging()
 
     log = structlog.get_logger()
-    log.info("r75_bot_starting", version="month_1")
+    log.info("r75_bot_starting", version="month_2")
 
     # Step 2 — Load and validate configuration
     config = load_config()
@@ -336,9 +341,55 @@ async def main():
         await candle_handler.handle(ohlc)
 
     async def _on_candle_historical_batch(candles: list, granularity: int):
-        # Section 7.2: historical batch from Deriv's initial candles response.
-        # Routes to handle_historical_batch() — does NOT fire on_candle_closed.
+        """
+        Section 7.2: historical batch from Deriv's initial candles response.
+        Routes to handle_historical_batch() — does NOT fire on_candle_closed.
+
+        Section 7.4 + Section 9.1 Step 7: run all six integrity checks on
+        the loaded DataFrame. Halt if any critical issue is found.
+        """
         await candle_handler.handle_historical_batch(candles, granularity)
+
+        label = GRAN_TO_LABEL.get(granularity)
+        df    = candle_handler.get_dataframe(label)
+
+        if df is not None and label is not None:
+            issues = validate_candle_data(df, granularity)
+
+            if issues:
+                for issue in issues:
+                    level = "error" if issue["severity"] == "critical" else "warning"
+                    getattr(log, level)(
+                        "integrity_issue",
+                        timeframe=label,
+                        check=issue["check"],
+                        severity=issue["severity"],
+                        description=issue["description"],
+                        count=issue["count"],
+                        examples=issue["examples"],
+                    )
+
+                if has_critical_issues(issues):
+                    log.error(
+                        "integrity_critical_halt",
+                        timeframe=label,
+                        summary=format_issues(issues),
+                    )
+                    sys.exit(1)
+            else:
+                log.info(
+                    "integrity_passed",
+                    timeframe=label,
+                    rows=len(df),
+                )
+
+    async def _on_reconnect():
+        """
+        Section 9.3 step d: called after every successful reconnect.
+        Resets candle handler state so the fresh historical batches from
+        the re-subscription replace stale pre-disconnect data cleanly.
+        """
+        candle_handler.reset()
 
     # Step 6 — Initialise Deriv client
     client = DerivClient(
@@ -346,6 +397,7 @@ async def main():
         on_tick=_on_tick,
         on_candle=_on_candle,
         on_candle_historical_batch=_on_candle_historical_batch,
+        on_reconnect=_on_reconnect,
     )
 
     # Step 7 — Status logger — logs candle handler and PO3 status every 5 minutes

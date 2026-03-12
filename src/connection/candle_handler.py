@@ -151,6 +151,18 @@ class CandleHandler:
         # every new close arrival (debounce pattern).
         self._drain_task: Optional[asyncio.Task] = None
 
+        # Analysis locks — Section 7.3.
+        # One asyncio.Lock per timeframe. Detection coroutines (Month 3+) must
+        # acquire the higher-timeframe lock before running analysis that depends
+        # on it. Specifically: 5-min analysis must acquire the 15m lock and wait
+        # for it to be released before running, ensuring the 15m bias update
+        # completes first.
+        # The drain already fires callbacks in MTF order sequentially. These
+        # locks are for the concurrent analysis coroutines inside each callback.
+        self._analysis_locks: dict[str, asyncio.Lock] = {
+            tf: asyncio.Lock() for tf in MTF_PRIORITY
+        }
+
     # ── Main entry point — called by DerivClient on every OHLC message ───────
 
     async def handle(self, candle: dict):
@@ -366,6 +378,60 @@ class CandleHandler:
         if df is None or df.empty:
             return None
         return df[["open", "high", "low", "close", "epoch"]].to_numpy(dtype="float64")
+
+    # ── Reset — called on reconnect before re-bootstrap ─────────────────────
+
+    def reset(self):
+        """
+        Clear all candle state. Called before re-bootstrap on reconnect.
+
+        Section 9.3 step d/e: on reconnect, re-fetch historical candles and
+        re-run bootstrap analysis on updated data. The reset ensures the fresh
+        historical batch replaces stale pre-disconnect state rather than
+        merging with it.
+
+        Cancels any pending drain task. Analysis locks are NOT reset — any
+        coroutine waiting on a lock will still get it once released, which is
+        the correct behaviour during reconnect.
+        """
+        for tf in MTF_PRIORITY:
+            self._last_bucket[tf]      = None
+            self._forming[tf]          = None
+            self._dataframes[tf]       = None
+            self._bootstrapped[tf]     = False
+            self._bootstrap_counts[tf] = 0
+            self._closed_counts[tf]    = 0
+            self._forming_updates[tf]  = 0
+
+        self._pending_closes.clear()
+
+        if self._drain_task is not None and not self._drain_task.done():
+            self._drain_task.cancel()
+        self._drain_task = None
+
+        log.info("candle_handler_reset")
+
+    # ── Analysis lock access — Section 7.3 ───────────────────────────────────
+
+    def get_analysis_lock(self, label: str) -> asyncio.Lock:
+        """
+        Return the asyncio.Lock for a given timeframe label.
+
+        Detection coroutines (Month 3+) acquire this lock while running
+        structural analysis for that timeframe. A lower-timeframe coroutine
+        that depends on a higher-timeframe result acquires the higher-tf lock
+        first, ensuring the HTF update completes before the LTF analysis runs.
+
+        Example usage in Month 3 (15m/5m ordering):
+            async with candle_handler.get_analysis_lock("15m"):
+                # 15m analysis runs here — lock held
+                pass  # lock released
+
+            async with candle_handler.get_analysis_lock("15m"):
+                # 5m coroutine waits here if 15m analysis is still running
+                pass  # proceeds only after 15m lock is free
+        """
+        return self._analysis_locks[label]
 
     # ── Status reporting ──────────────────────────────────────────────────────
 

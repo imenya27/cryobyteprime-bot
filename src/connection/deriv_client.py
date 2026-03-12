@@ -67,17 +67,24 @@ class DerivClient:
         on_tick:                    Callable,
         on_candle:                  Callable,
         on_candle_historical_batch: Callable,
+        on_reconnect:               Optional[Callable] = None,
     ):
-        self.config                    = config
-        self.on_tick                   = on_tick
-        self.on_candle                 = on_candle
+        self.config                     = config
+        self.on_tick                    = on_tick
+        self.on_candle                  = on_candle
         self.on_candle_historical_batch = on_candle_historical_batch
+        # Called after every successful reconnection (not the first connect).
+        # Section 9.3 step d: re-fetch historical candles to fill the gap.
+        # main.py uses this to trigger candle_handler.reset() before the
+        # fresh historical batches arrive.
+        self.on_reconnect               = on_reconnect
 
-        self._ws:              Optional[websockets.WebSocketClientProtocol] = None
-        self._running:         bool = False
-        self._shutting_down:   bool = False
-        self._reconnect_count: int  = 0
-        self._account_info:    dict = {}
+        self._ws:               Optional[websockets.WebSocketClientProtocol] = None
+        self._running:          bool = False
+        self._shutting_down:    bool = False
+        self._reconnect_count:  int  = 0
+        self._account_info:     dict = {}
+        self._is_first_connect: bool = True
 
     # ── Public interface ──────────────────────────────────────────────────────
 
@@ -161,6 +168,14 @@ class DerivClient:
                 account_type=self.config["account"]["type"],
                 streams=len(CANDLE_STREAMS) + 1  # candles + tick
             )
+
+            # Fire on_reconnect callback on every reconnect (not first connect).
+            # Section 9.3 step d: main.py uses this to reset candle handler
+            # state before the fresh historical batches arrive.
+            if not self._is_first_connect and self.on_reconnect is not None:
+                log.info("reconnect_bootstrap_triggered")
+                await self.on_reconnect()
+            self._is_first_connect = False
 
             # Step 4 — Enter receive loop
             await self._receive_loop(ws)
