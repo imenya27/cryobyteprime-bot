@@ -1,0 +1,36 @@
+# R75 Automated Trading System
+# Python 3.13 confirmed compatible as of Numba 0.64.0 + vectorbt 0.28.4
+# Install: pip install -r requirements.txt
+
+# ── Connection & Data Feed ────────────────────────────────────────────────────
+websockets==13.1
+python-dotenv==1.0.1
+
+# ── Data Processing ───────────────────────────────────────────────────────────
+numpy==2.2.3
+pandas==2.2.3
+numba==0.64.0
+
+# ── Backtesting (NOT used in live bot — backtesting layer only) ───────────────
+vectorbt==0.28.4
+
+# ── State Management ─────────────────────────────────────────────────────────
+redis==5.2.1
+
+# ── Persistence ───────────────────────────────────────────────────────────────
+asyncpg==0.30.0
+sqlalchemy==2.0.38
+
+# ── Configuration ─────────────────────────────────────────────────────────────
+pyyaml==6.0.2
+
+# ── Logging ───────────────────────────────────────────────────────────────────
+structlog==25.1.0
+
+# ── Monitoring & Alerting ─────────────────────────────────────────────────────
+prometheus-client==0.21.1
+python-telegram-bot==21.10
+
+# ── Testing ───────────────────────────────────────────────────────────────────
+pytest==8.3.5
+pytest-asyncio==0.25.3

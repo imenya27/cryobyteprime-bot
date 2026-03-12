@@ -1,0 +1,95 @@
+# # R75 Automated Trading System — Master Configuration
+# # All strategy parameters live here. Never hardcode values in source code.
+# # Validated at startup — any missing or out-of-range value halts the bot.
+
+# account:
+#   type: demo                    # 'demo' or 'real' — validated at startup
+#   api_token: ENV                # loaded from DERIV_API_TOKEN environment variable
+#   app_id: ENV                   # loaded from DERIV_APP_ID environment variable
+
+# risk:
+#   risk_per_trade_max: 0.015     # 1.5% — maximum risk (Rank 1-3 confluence)
+#   risk_per_trade_min: 0.0075    # 0.75% — minimum risk (Rank 7-8 confluence)
+#   daily_loss_limit: 0.06        # 6% — daily circuit breaker
+#   max_drawdown: 0.15            # 15% — maximum drawdown pause
+#   min_rr: 2.0                   # minimum acceptable risk:reward ratio
+#   max_concurrent: 3             # maximum simultaneous open positions
+
+# strategy:
+#   swing_n: 3                    # candles each side for pivot confirmation
+#   sweep_min_wick: 3.0           # minimum wick size in points for sweep confirmation
+#   sweep_recency_candles: 5      # sweep older than 5 x 5-min candles (25 min) is stale
+#   choch_timeout_candles: 50     # no CHoCH within 50 x 5-min candles (~4hr) — return to SCANNING
+#   atr_buffer_mult: 0.5          # stop loss ATR buffer multiplier
+#   atr_period: 14                # ATR calculation period
+#   order_expiry_min: 30          # limit order timeout in minutes
+#   equal_hl_threshold: 0.001     # 0.1% price proximity for equal highs/lows
+#   ote_min: 0.62                 # OTE band lower boundary (62% Fibonacci)
+#   ote_sweet: 0.705              # OTE sweet spot (70.5% Fibonacci)
+#   ote_max: 0.79                 # OTE band upper boundary (79% Fibonacci)
+
+# timeframes:
+#   - granularity: 14400          # 4H — master trend filter
+#     candles_bootstrap: 540      # ~3 months
+#   - granularity: 3600           # 1H — institutional context
+#     candles_bootstrap: 2160     # ~3 months
+#   - granularity: 300            # 5-min — setup timeframe
+#     candles_bootstrap: 25920    # ~3 months
+#   - granularity: 60             # 1-min — entry refinement
+#     candles_bootstrap: 129600   # ~3 months
+
+# zones:
+#   zone_max_age_hours: 48        # prune zones older than this
+#   zone_max_atr_dist: 3.0        # prune zones further than 3x ATR from price
+
+# data:
+#   dev_dataset_path: data/dev    # 3-month development dataset
+#   final_dataset_path: data/final # 12-month final dataset — locked until Month 9
+#   candles_per_request: 5000     # maximum candles per Deriv API request
+
+
+
+account:
+  type: demo
+  api_token: ENV
+  app_id: ENV
+
+risk:
+  risk_per_trade_max:  0.015
+  risk_per_trade_min:  0.0075
+  daily_loss_limit:    0.06
+  max_drawdown:        0.15
+  min_rr:              2.0
+  max_concurrent:      3
+
+strategy:
+  swing_n:               3
+  sweep_min_wick:        3.0
+  atr_period:            14
+  atr_buffer_mult:       0.5
+  order_expiry_min:      30
+  sweep_recency_candles: 5
+  choch_timeout_candles: 50
+  equal_hl_threshold:    0.001
+  zone_max_age_hours:    48
+  zone_max_atr_dist:     3.0
+  ote_min_fib:           0.62
+  ote_max_fib:           0.79
+  ote_sweet_spot:        0.705
+  zone_reaction_candles: 2
+
+po3:
+  asian_session_start: "00:00"
+  asian_session_end:   "04:00"
+  require_range_break: true
+
+candles:
+  4h:   200
+  1h:   300
+  15m:  300
+  5m:   300
+  1m:   100
+
+data:
+  dev_dataset_path:   data/dev
+  final_dataset_path: data/final

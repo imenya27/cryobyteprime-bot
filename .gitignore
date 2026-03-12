@@ -1,0 +1,25 @@
+# Environment — never commit API tokens
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+venv/
+.venv/
+
+# Logs — too large for git
+logs/
+
+# Data — large CSV files tracked separately
+data/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
