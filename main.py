@@ -1481,6 +1481,8 @@ async def main():
     swing_n    = config["strategy"]["swing_n"]
     atr_period = config["strategy"]["atr_period"]
 
+    clf_4h  = StructureClassifier(label="4h",  swing_n=swing_n, atr_period=atr_period)
+    clf_1h  = StructureClassifier(label="1h",  swing_n=swing_n, atr_period=atr_period)
     clf_15m = StructureClassifier(label="15m", swing_n=swing_n, atr_period=atr_period)
     clf_5m  = StructureClassifier(label="5m",  swing_n=swing_n, atr_period=atr_period)
 
@@ -1488,7 +1490,7 @@ async def main():
         "classifiers_initialised",
         swing_n=swing_n,
         atr_period=atr_period,
-        timeframes=["15m", "5m"],
+        timeframes=["4h", "1h", "15m", "5m"],
     )
 
     # Step 5 — Initialise PO3 session calculator (Section 7.2)
@@ -1503,11 +1505,15 @@ async def main():
         MTF ordering 4H > 1H > 15m > 5m > 1m is enforced by the drain debounce
         in CandleHandler — higher timeframes are always emitted before lower.
 
-        Section 7.3: 15m acquires its own analysis lock before running.
-        5m acquires the 15m lock first (waits for any concurrent 15m update
-        to complete), then acquires its own 5m lock before running.
+        Section 7.3 lock chain:
+          4H  acquires its own lock.
+          1H  waits for any concurrent 4H update, then acquires 1H lock.
+          15m waits for any concurrent 1H update, then acquires 15m lock.
+          5m  waits for any concurrent 15m update, then acquires 5m lock.
+        This guarantees every higher-timeframe bias is fully written before any
+        lower-timeframe analysis that depends on it begins.
         """
-        # Route 4H close to PO3 calculator
+        # Route 4H close to PO3 calculator first (updates h4 range keys in Redis)
         if label == "4h":
             await po3.on_4h_candle_close(candle)
 
@@ -1521,15 +1527,34 @@ async def main():
             close=candle["close"],
         )
 
-        # ── 15m structural analysis — HTF bias ───────────────────────────────
-        if label == "15m":
+        # ── 4H structural analysis — master trend (Section 7.3 Processing Order 1) ─
+        # Acquires its own lock. 1H/15m/5m all wait on this indirectly through
+        # the chained lock acquisition below.
+        if label == "4h":
+            async with candle_handler.get_analysis_lock("4h"):
+                df = candle_handler.get_dataframe("4h")
+                clf_4h.update(df)
+
+        # ── 1H structural analysis — institutional context (Processing Order 2) ────
+        # Waits for any concurrent 4H update to complete before running.
+        elif label == "1h":
+            async with candle_handler.get_analysis_lock("4h"):
+                pass
+            async with candle_handler.get_analysis_lock("1h"):
+                df = candle_handler.get_dataframe("1h")
+                clf_1h.update(df)
+
+        # ── 15m structural analysis — HTF bias (Processing Order 3) ─────────────
+        # Waits for any concurrent 1H update (which itself waited for 4H).
+        elif label == "15m":
+            async with candle_handler.get_analysis_lock("1h"):
+                pass
             async with candle_handler.get_analysis_lock("15m"):
                 df = candle_handler.get_dataframe("15m")
                 clf_15m.update(df)
 
-        # ── 5m structural analysis — setup timeframe ─────────────────────────
-        # Acquires 15m lock first so any concurrent 15m update finishes before
-        # the 5m classifier runs (Section 7.3 HTF-before-LTF guarantee).
+        # ── 5m structural analysis — setup timeframe (Processing Order 4) ────────
+        # Waits for any concurrent 15m update (which itself waited for 1H and 4H).
         elif label == "5m":
             async with candle_handler.get_analysis_lock("15m"):
                 pass
@@ -1595,8 +1620,38 @@ async def main():
 
             # Section 9.1 Step 8 / Section 7.2 Step 2:
             # Run structural analysis on bootstrap data before live data arrives.
-            # MTF ordering enforced by analysis locks (Section 7.3).
-            if label == "15m":
+            # Full MTF lock chain: 4H → 1H → 15m → 5m (Section 7.3).
+            if label == "4h":
+                async with candle_handler.get_analysis_lock("4h"):
+                    clf_4h.update(df)
+                    log.info(
+                        "bootstrap_analysis_complete",
+                        timeframe="4h",
+                        rows=len(df),
+                        bias=clf_4h.state.bias,
+                        swing_highs=len(clf_4h.state.swing_highs),
+                        swing_lows=len(clf_4h.state.swing_lows),
+                    )
+
+            elif label == "1h":
+                # Wait for any concurrent 4H bootstrap to complete first
+                async with candle_handler.get_analysis_lock("4h"):
+                    pass
+                async with candle_handler.get_analysis_lock("1h"):
+                    clf_1h.update(df)
+                    log.info(
+                        "bootstrap_analysis_complete",
+                        timeframe="1h",
+                        rows=len(df),
+                        bias=clf_1h.state.bias,
+                        swing_highs=len(clf_1h.state.swing_highs),
+                        swing_lows=len(clf_1h.state.swing_lows),
+                    )
+
+            elif label == "15m":
+                # Wait for any concurrent 1H bootstrap to complete first
+                async with candle_handler.get_analysis_lock("1h"):
+                    pass
                 async with candle_handler.get_analysis_lock("15m"):
                     clf_15m.update(df)
                     log.info(
@@ -1626,10 +1681,14 @@ async def main():
     async def _on_reconnect():
         """
         Section 9.3 step d: called after every successful reconnect.
-        Resets candle handler and structure classifiers so the fresh
-        historical batches replace stale pre-disconnect state cleanly.
+        Resets candle handler and all four structure classifiers so the
+        fresh historical batches replace stale pre-disconnect state cleanly.
+        Full MTF lock chain (4H → 1H → 15m → 5m) re-established after
+        bootstrap completes.
         """
         candle_handler.reset()
+        clf_4h.reset()
+        clf_1h.reset()
         clf_15m.reset()
         clf_5m.reset()
 

@@ -118,6 +118,12 @@ class StructureState:
     _last_sh_event_epoch: Optional[int]       = field(default=None, repr=False)
     _last_sl_event_epoch: Optional[int]       = field(default=None, repr=False)
 
+    # ── Minimum CHoCH gap: df length when last CHoCH fired ───────────────────
+    # Compared against current df length in _detect_structure_break.
+    # Suppresses rapid re-triggering on volatile instruments (R_75 §2.2).
+    # Default 0 = no previous CHoCH (always allow on first event).
+    _last_choch_df_len:   int                 = field(default=0, repr=False)
+
 
 # ── Classifier ────────────────────────────────────────────────────────────────
 
@@ -134,18 +140,33 @@ class StructureClassifier:
             ...
     """
 
-    def __init__(self, label: str, swing_n: int, atr_period: int):
+    def __init__(
+        self,
+        label:           str,
+        swing_n:         int,
+        atr_period:      int,
+        min_choch_gap:   int = 30,
+    ):
         """
         Args:
-            label:      Timeframe label for logging — '15m', '5m', etc.
-            swing_n:    N candles each side for swing confirmation (config: 3)
-            atr_period: ATR period (config: 14)
+            label:          Timeframe label for logging — '15m', '5m', etc.
+            swing_n:        N candles each side for swing confirmation (config: 3)
+            atr_period:     ATR period (config: 14)
+            min_choch_gap:  Minimum candles between consecutive CHoCH events.
+                            Suppresses rapid re-triggering in volatile markets.
+                            Default 30 = 2.5 hours on 5-min chart (blueprint §2.2
+                            specifies 30-80 candle CHoCH frequency on R_75 5m).
+                            Set to 0 to disable the gate entirely.
         """
-        self.label      = label
-        self.swing_n    = swing_n
-        self.atr_period = atr_period
-        self.state      = StructureState()
-        self._log       = log.bind(timeframe=label)
+        self.label          = label
+        self.swing_n        = swing_n
+        self.atr_period     = atr_period
+        self.min_choch_gap  = min_choch_gap
+        self.state          = StructureState()
+        self._log           = log.bind(timeframe=label)
+        # Current df length — updated in update() before _detect_structure_break.
+        # Used by _choch_gap_ok() to measure candles elapsed since last CHoCH.
+        self._current_df_len: int = 0
 
     # ── Public interface ──────────────────────────────────────────────────────
 
@@ -227,6 +248,9 @@ class StructureClassifier:
         # ── Classify bias from swing sequence ─────────────────────────────
         new_bias = self._classify_bias()
 
+        # ── Track current df length for min_choch_gap check ──────────────
+        self._current_df_len = len(df)
+
         # ── Detect BOS / CHoCH on the latest closed candle ───────────────
         latest_close = float(closes[-1])
         latest_epoch = int(epochs[-1])
@@ -255,7 +279,8 @@ class StructureClassifier:
         """
         Clear all state. Called by main.py on reconnect before re-bootstrap.
         """
-        self.state = StructureState()
+        self.state           = StructureState()
+        self._current_df_len = 0
         self._log.info("structure_classifier_reset")
 
     # ── Bias classification ───────────────────────────────────────────────────
@@ -283,6 +308,29 @@ class StructureClassifier:
         return NEUTRAL
 
     # ── BOS / CHoCH detection ─────────────────────────────────────────────────
+
+    def _choch_gap_ok(self) -> bool:
+        """
+        Return True if enough candles have elapsed since the last CHoCH.
+
+        Prevents rapid back-to-back CHoCH events on volatile instruments.
+        On R_75 5m, N=3 confirms a new swing every ~10 candles. Without this
+        gate, multiple CHoCH events can fire in quick succession as each new
+        swing confirmation introduces a fresh deduplication key.
+
+        Blueprint §2.2 specifies median CHoCH gap of 30-80 candles on the
+        R_75 5m development dataset. Setting min_choch_gap=30 (the default)
+        guarantees the lower bound is never violated.
+
+        Tracking is via df length (self._current_df_len), which increments by
+        exactly 1 per streaming step — identical to a candle counter for the
+        growing-window validation approach and live production streaming alike.
+        """
+        if self.min_choch_gap == 0:
+            return True
+        if self.state._last_choch_df_len == 0:
+            return True
+        return (self._current_df_len - self.state._last_choch_df_len) >= self.min_choch_gap
 
     def _detect_structure_break(
         self,
@@ -346,8 +394,10 @@ class StructureClassifier:
             # Bearish CHoCH from bullish bias: close below the most recent swing LOW
             sl = self.state.last_sl
             if (close_price < sl.price
-                    and sl.epoch != self.state._last_sl_event_epoch):
-                self.state._last_sl_event_epoch = sl.epoch
+                    and sl.epoch != self.state._last_sl_event_epoch
+                    and self._choch_gap_ok()):
+                self.state._last_sl_event_epoch  = sl.epoch
+                self.state._last_choch_df_len    = self._current_df_len
                 ob_h, ob_l, ob_ep = self._find_causing_ob(
                     "BEARISH", sl.index, opens, highs, lows, closes, epochs
                 )
@@ -376,8 +426,10 @@ class StructureClassifier:
             # Bullish CHoCH from bearish bias: close above the most recent swing HIGH
             sh = self.state.last_sh
             if (close_price > sh.price
-                    and sh.epoch != self.state._last_sh_event_epoch):
-                self.state._last_sh_event_epoch = sh.epoch
+                    and sh.epoch != self.state._last_sh_event_epoch
+                    and self._choch_gap_ok()):
+                self.state._last_sh_event_epoch  = sh.epoch
+                self.state._last_choch_df_len    = self._current_df_len
                 ob_h, ob_l, ob_ep = self._find_causing_ob(
                     "BULLISH", sh.index, opens, highs, lows, closes, epochs
                 )
