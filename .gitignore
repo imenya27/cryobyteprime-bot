@@ -15,7 +15,7 @@ venv/
 logs/
 
 # Data — large CSV files tracked separately
-data/
+/data/
 
 # Local temp / backup artifacts
 backup/
