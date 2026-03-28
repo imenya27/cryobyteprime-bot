@@ -1,0 +1,222 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero-grid">
+    <article class="hero-card large">
+        <div class="card-head">
+            <span class="eyebrow">Live posture</span>
+            <span class="status-pill {{ 'ok' if data.runtime else 'warn' }}">{{ data.runtime.mode if data.runtime else 'No snapshot' }}</span>
+        </div>
+        <h2>{{ data.deployment.deployment_key if data.deployment else 'Deployment not yet bound' }}</h2>
+        <p class="lede">
+            {% if data.deployment %}
+            {{ data.deployment.environment or 'unknown environment' }} deployment with broker login {{ data.deployment.login_id or 'pending' }}.
+            {% else %}
+            The dashboard is online, but no deployment row is available yet.
+            {% endif %}
+        </p>
+        <div class="hero-stat-row">
+            <div class="hero-stat">
+                <span>Balance</span>
+                <strong>{{ data.runtime.balance|fmt_money if data.runtime else '-' }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Open trades</span>
+                <strong>{{ data.runtime.open_trades_count|fmt_int if data.runtime else '0' }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Pending sweeps</span>
+                <strong>{{ data.runtime.pending_sweeps_count|fmt_int if data.runtime else '0' }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Total PnL</span>
+                <strong>{{ data.position_summary.total_pnl|fmt_money if data.position_summary else '-' }}</strong>
+            </div>
+        </div>
+        <div class="mission-strip">
+            <div class="mission-chip">
+                <span>Required handoff</span>
+                <strong>{{ data.summary.required_ready }}/{{ data.summary.required_total }}</strong>
+            </div>
+            <div class="mission-chip">
+                <span>Storage ready</span>
+                <strong>{{ data.summary.storage_ready }}/{{ data.summary.storage_total }}</strong>
+            </div>
+            <div class="mission-chip">
+                <span>Snapshot age</span>
+                <strong>{{ data.summary.runtime_snapshot_age_seconds|default('-', true) }}s</strong>
+            </div>
+            <div class="mission-chip">
+                <span>Tolerated gaps</span>
+                <strong>{{ data.summary.tolerated_gaps|fmt_int }}</strong>
+            </div>
+        </div>
+    </article>
+    <article class="hero-card accent">
+        <div class="card-head">
+            <span class="eyebrow">Latest signal</span>
+            <span class="status-pill info">{{ data.latest_signal.model_code if data.latest_signal else 'waiting' }}</span>
+        </div>
+        {% if data.latest_signal %}
+        <h3>{{ data.latest_signal.latest_event_type }}</h3>
+        <p>{{ data.latest_signal.latest_reason or 'No rejection/invalidation reason attached.' }}</p>
+        <div class="micro-meta">
+            <span>{{ data.latest_signal.timeframe }}</span>
+            <span>{{ data.latest_signal.mode }}</span>
+            <span>{{ data.latest_signal.latest_event_time|fmt_dt }}</span>
+        </div>
+        {% else %}
+        <h3>No signal row yet</h3>
+        <p>The signal event stream has not produced a visible latest state for this symbol.</p>
+        {% endif %}
+    </article>
+    <article class="hero-card accent secondary">
+        <div class="card-head">
+            <span class="eyebrow">Latest detector</span>
+            <span class="status-pill ok">{{ data.latest_detector.detector_code if data.latest_detector else 'waiting' }}</span>
+        </div>
+        {% if data.latest_detector %}
+        <h3>{{ data.latest_detector.observation_type }}</h3>
+        <p>{{ data.latest_detector.observation_key }}</p>
+        <div class="micro-meta">
+            <span>{{ data.latest_detector.timeframe or 'global' }}</span>
+            <span>{{ data.latest_detector.mode }}</span>
+            <span>{{ data.latest_detector.observed_time|fmt_dt }}</span>
+        </div>
+        {% else %}
+        <h3>No detector row yet</h3>
+        <p>The detector-state warehouse is online but does not have a latest row to surface yet.</p>
+        {% endif %}
+    </article>
+</section>
+
+<section class="metric-grid">
+    <article class="metric-card">
+        <span class="metric-label">Total positions</span>
+        <strong>{{ data.position_summary.total_positions|fmt_int if data.position_summary else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Active positions</span>
+        <strong>{{ data.position_summary.active_positions|fmt_int if data.position_summary else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Ready handoff frames</span>
+        <strong>{{ data.handoff|selectattr('handoff_ready')|list|length }}/{{ data.handoff|length }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Gap audits</span>
+        <strong>{{ data.gap_counts|sum(attribute='total') if data.gap_counts else 0 }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Win rate</span>
+        <strong>{{ data.position_summary.win_rate|fmt_pct if data.position_summary else '-' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Unresolved gaps</span>
+        <strong>{{ data.summary.unresolved_gaps|fmt_int }}</strong>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card chart-card">
+        <div class="card-head">
+            <span class="eyebrow">Handoff posture</span>
+        </div>
+        <canvas id="overview-handoff"></canvas>
+    </article>
+    <article class="panel-card chart-card">
+        <div class="card-head">
+            <span class="eyebrow">Warehouse depth</span>
+        </div>
+        <canvas id="overview-warehouse"></canvas>
+    </article>
+    <article class="panel-card chart-card">
+        <div class="card-head">
+            <span class="eyebrow">Signal mix</span>
+        </div>
+        <canvas id="overview-signals"></canvas>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card chart-card">
+        <div class="card-head">
+            <span class="eyebrow">Signal events by model</span>
+        </div>
+        <canvas id="overview-models"></canvas>
+    </article>
+    <article class="panel-card">
+        <div class="card-head">
+            <span class="eyebrow">Operational focus</span>
+        </div>
+        <div class="stack-list">
+            <div class="stack-item">
+                <span>Freshest timeframe</span>
+                <strong>{{ data.summary.freshest_timeframe.timeframe if data.summary.freshest_timeframe else '-' }}</strong>
+            </div>
+            <div class="stack-item">
+                <span>Stalest timeframe</span>
+                <strong>{{ data.summary.stalest_timeframe.timeframe if data.summary.stalest_timeframe else '-' }}</strong>
+            </div>
+            <div class="stack-item">
+                <span>Best position PnL</span>
+                <strong>{{ data.position_summary.best_pnl|fmt_money if data.position_summary else '-' }}</strong>
+            </div>
+            <div class="stack-item">
+                <span>Worst position PnL</span>
+                <strong>{{ data.position_summary.worst_pnl|fmt_money if data.position_summary else '-' }}</strong>
+            </div>
+        </div>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card">
+        <div class="card-head">
+            <span class="eyebrow">Timeframe readiness</span>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>TF</th>
+                        <th>Role</th>
+                        <th>Ready</th>
+                        <th>Lag s</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.handoff %}
+                    <tr>
+                        <td>{{ row.timeframe }}</td>
+                        <td>{{ row.timeframe_role }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.handoff_ready else 'warn' }}">{{ 'ready' if row.handoff_ready else 'waiting' }}</span></td>
+                        <td>{{ row.live_lag_seconds|default('-', true) }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+    <article class="panel-card">
+        <div class="card-head">
+            <span class="eyebrow">Gap classification</span>
+        </div>
+        <div class="stack-list">
+            {% for row in data.gap_counts %}
+            <div class="stack-item">
+                <span>{{ row.gap_status }}</span>
+                <strong>{{ row.total|fmt_int }}</strong>
+            </div>
+            {% else %}
+            <div class="empty-state">No gap audits recorded yet.</div>
+            {% endfor %}
+        </div>
+    </article>
+</section>
+{% endblock %}
+{% block scripts %}
+<script type="application/json" data-chart-for="overview-handoff">{{ data.charts.handoff|tojson }}</script>
+<script type="application/json" data-chart-for="overview-warehouse">{{ data.charts.warehouse|tojson }}</script>
+<script type="application/json" data-chart-for="overview-signals">{{ data.charts.signals|tojson }}</script>
+<script type="application/json" data-chart-for="overview-models">{{ data.charts.models|tojson }}</script>
+{% endblock %}

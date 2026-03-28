@@ -64,6 +64,7 @@ log = structlog.get_logger()
 
 # ── Granularity to label mapping — Section 6.2 ───────────────────────────────
 GRAN_TO_LABEL = {
+    86400: "1d",
     14400: "4h",
     3600:  "1h",
     900:   "15m",
@@ -73,7 +74,7 @@ GRAN_TO_LABEL = {
 
 # Required processing order — Section 7.3
 # 4H analysis must complete before 1H uses HTF bias output
-MTF_PRIORITY = ["4h", "1h", "15m", "5m", "1m"]
+MTF_PRIORITY = ["1d", "4h", "1h", "15m", "5m", "1m"]
 
 # Debounce window for drain — Section 7.3.
 # Drain fires this many seconds after the LAST close detected in a burst.
@@ -97,18 +98,30 @@ class CandleHandler:
     window are batched together before the drain runs.
     """
 
-    def __init__(self, on_candle_closed: Callable):
+    def __init__(
+        self,
+        on_candle_closed: Callable,
+        max_rows_by_label: dict[str, int] | None = None,
+    ):
         """
         Args:
             on_candle_closed: Called with (label, closed_candle_dict) when
                               a candle is confirmed closed. Callbacks fire in
                               MTF priority order: 4H first, 1m last.
+            max_rows_by_label: Optional hard memory cap per timeframe label.
+                              Example: {"1m": 45000, "15m": 36000, "1h": 9000}
         """
         self.on_candle_closed = on_candle_closed
+        self._max_rows_by_label = {
+            str(k): int(v)
+            for k, v in (max_rows_by_label or {}).items()
+            if int(v) > 0
+        }
 
         # Last-seen bucket epoch per timeframe — candle identity
         # bucket = (tick_epoch // granularity) * granularity
         self._last_bucket: dict[str, Optional[int]] = {
+            "1d":  None,
             "4h":  None,
             "1h":  None,
             "15m": None,
@@ -119,6 +132,7 @@ class CandleHandler:
         # Current forming candle per timeframe — updated on every message
         # Stored with bucket epoch (candle open time), not raw tick epoch
         self._forming: dict[str, Optional[dict]] = {
+            "1d":  None,
             "4h":  None,
             "1h":  None,
             "15m": None,
@@ -128,6 +142,7 @@ class CandleHandler:
 
         # Historical candle DataFrames per timeframe
         self._dataframes: dict[str, Optional[pd.DataFrame]] = {
+            "1d":  None,
             "4h":  None,
             "1h":  None,
             "15m": None,
@@ -328,16 +343,21 @@ class CandleHandler:
 
         df = pd.DataFrame(rows)
         df = df.drop_duplicates(subset="epoch").sort_values("epoch").reset_index(drop=True)
+        if self._dataframes[label] is not None and not self._dataframes[label].empty:
+            df = pd.concat([self._dataframes[label], df], ignore_index=True)
+            df = df.drop_duplicates(subset="epoch", keep="last").sort_values("epoch")
+            df = df.reset_index(drop=True)
         self._dataframes[label] = df
+        self._trim_dataframe(label)
+        df = self._dataframes[label]
         self._bootstrap_counts[label] = len(df)
         self._bootstrapped[label] = True
 
         # Initialise last bucket from the most recent historical candle
         # epoch from ticks_history is already the candle open time (bucket)
-        if self._last_bucket[label] is None:
-            last_epoch = int(df["epoch"].iloc[-1])
-            self._last_bucket[label] = last_epoch
-            self._forming[label] = df.iloc[-1].to_dict()
+        last_epoch = int(df["epoch"].iloc[-1])
+        self._last_bucket[label] = last_epoch
+        self._forming[label] = df.iloc[-1].to_dict()
 
         log.info(
             "historical_batch_loaded",
@@ -356,10 +376,72 @@ class CandleHandler:
         if self._dataframes[label] is None:
             self._dataframes[label] = new_row
         else:
-            self._dataframes[label] = pd.concat(
-                [self._dataframes[label], new_row],
-                ignore_index=True
-            )
+            current = self._dataframes[label]
+            if current.empty or int(current["epoch"].iloc[-1]) < int(candle["epoch"]):
+                self._dataframes[label] = pd.concat([current, new_row], ignore_index=True)
+            else:
+                merged = pd.concat([current, new_row], ignore_index=True)
+                merged = merged.drop_duplicates(subset="epoch", keep="last")
+                merged = merged.sort_values("epoch").reset_index(drop=True)
+                self._dataframes[label] = merged
+        self._trim_dataframe(label)
+
+    def seed_dataframe(self, label: str, df: pd.DataFrame) -> None:
+        """
+        Seed an existing timeframe dataframe (used for Postgres warm-start).
+
+        The seed is merged with any existing rows and becomes the current
+        bootstrap base for the timeframe.
+        """
+        if label not in self._dataframes:
+            raise ValueError(f"Unknown timeframe label: {label!r}")
+        if df is None or df.empty:
+            return
+        required = {"epoch", "open", "high", "low", "close"}
+        missing = sorted(required - set(df.columns))
+        if missing:
+            raise ValueError(f"Seed dataframe missing required columns: {missing}")
+
+        clean = (
+            df[["epoch", "open", "high", "low", "close"]]
+            .copy()
+            .dropna()
+            .astype({"epoch": "int64"})
+            .drop_duplicates(subset="epoch", keep="last")
+            .sort_values("epoch")
+            .reset_index(drop=True)
+        )
+
+        if self._dataframes[label] is not None and not self._dataframes[label].empty:
+            clean = pd.concat([self._dataframes[label], clean], ignore_index=True)
+            clean = clean.drop_duplicates(subset="epoch", keep="last")
+            clean = clean.sort_values("epoch").reset_index(drop=True)
+
+        self._dataframes[label] = clean
+        self._trim_dataframe(label)
+        seeded = self._dataframes[label]
+        if seeded is None or seeded.empty:
+            return
+        self._bootstrap_counts[label] = len(seeded)
+        self._bootstrapped[label] = True
+        self._last_bucket[label] = int(seeded["epoch"].iloc[-1])
+        self._forming[label] = seeded.iloc[-1].to_dict()
+        log.info(
+            "historical_seed_loaded",
+            timeframe=label,
+            rows=len(seeded),
+            oldest=_epoch_to_str(int(seeded["epoch"].iloc[0])),
+            newest=_epoch_to_str(int(seeded["epoch"].iloc[-1])),
+        )
+
+    def _trim_dataframe(self, label: str) -> None:
+        limit = self._max_rows_by_label.get(label)
+        if not limit:
+            return
+        df = self._dataframes.get(label)
+        if df is None or len(df) <= limit:
+            return
+        self._dataframes[label] = df.tail(limit).reset_index(drop=True)
 
     def get_dataframe(self, label: str) -> Optional[pd.DataFrame]:
         """Return the DataFrame for a timeframe. Used by detection modules."""

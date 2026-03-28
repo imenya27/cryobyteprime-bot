@@ -40,6 +40,7 @@ SYMBOL = "R_75"
 # Five candle timeframes: 4H, 1H, 15-min, 5-min, 1-min
 # Section 3 Step 3 requires 15-min. Section 6.2 defines the counts.
 CANDLE_STREAMS = [
+    {"granularity": 86400, "label": "1d",  "count": 320},
     {"granularity": 14400, "label": "4h",  "count": 200},
     {"granularity": 3600,  "label": "1h",  "count": 300},
     {"granularity": 900,   "label": "15m", "count": 300},
@@ -68,6 +69,7 @@ class DerivClient:
         on_candle:                  Callable,
         on_candle_historical_batch: Callable,
         on_reconnect:               Optional[Callable] = None,
+        on_authorized:              Optional[Callable] = None,
     ):
         self.config                     = config
         self.on_tick                    = on_tick
@@ -78,6 +80,7 @@ class DerivClient:
         # main.py uses this to trigger candle_handler.reset() before the
         # fresh historical batches arrive.
         self.on_reconnect               = on_reconnect
+        self.on_authorized              = on_authorized
 
         self._ws:               Optional[websockets.WebSocketClientProtocol] = None
         self._running:          bool = False
@@ -158,6 +161,11 @@ class DerivClient:
 
             # Step 2 — Validate account type (Section 6.1)
             self._validate_account_type()
+
+            if self.on_authorized is not None:
+                callback_result = self.on_authorized(dict(self._account_info))
+                if asyncio.iscoroutine(callback_result):
+                    await callback_result
 
             # Step 3 — Subscribe to all streams (Section 6.2)
             await self._subscribe_all(ws)

@@ -1,0 +1,209 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero-grid startup-hero-grid">
+    <article class="hero-card large">
+        <div class="card-head">
+            <span class="eyebrow">Startup gate posture</span>
+            <span class="status-pill {{ 'ok' if data.summary.unresolved_gaps == 0 and data.summary.required_ready == data.summary.required_total else 'warn' }}">
+                {{ 'ready to handoff' if data.summary.unresolved_gaps == 0 and data.summary.required_ready == data.summary.required_total else 'watching startup' }}
+            </span>
+        </div>
+        <h2>Replay-to-live handoff is being judged on required frames first, storage frames second.</h2>
+        <p class="lede">
+            Required strategy frames must be contiguous and replay-ready before the live loop is trusted. Storage-only frames can continue filling without blocking the bot.
+        </p>
+        <div class="hero-stat-row">
+            <div class="hero-stat">
+                <span>Required ready</span>
+                <strong>{{ data.summary.required_ready }}/{{ data.summary.required_total }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Storage ready</span>
+                <strong>{{ data.summary.storage_ready }}/{{ data.summary.storage_total }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Replay ready</span>
+                <strong>{{ data.summary.replay_ready }}/{{ data.summary.replay_total }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Snapshot age</span>
+                <strong>{{ data.summary.snapshot_age_seconds|default('-', true) }}s</strong>
+            </div>
+        </div>
+    </article>
+    <article class="hero-card accent">
+        <div class="card-head"><span class="eyebrow">Latest runtime snapshot</span></div>
+        {% if data.latest_snapshot %}
+        <h3>{{ data.latest_snapshot.mode }}</h3>
+        <p>Balance {{ data.latest_snapshot.balance|fmt_money }}, open trades {{ data.latest_snapshot.open_trades_count|fmt_int }}, pending sweeps {{ data.latest_snapshot.pending_sweeps_count|fmt_int }}.</p>
+        <div class="micro-meta">
+            <span>{{ data.latest_snapshot.snapshot_time|fmt_dt }}</span>
+        </div>
+        {% else %}
+        <h3>No snapshot available</h3>
+        <p>The startup monitor has not received a runtime snapshot yet.</p>
+        {% endif %}
+    </article>
+    <article class="hero-card secondary">
+        <div class="card-head"><span class="eyebrow">Gap posture</span></div>
+        <h3>{{ data.summary.unresolved_gaps|fmt_int }} unresolved / {{ data.summary.tolerated_gaps|fmt_int }} tolerated</h3>
+        <p>Tolerated gaps are broker-consistent and should not block strategy readiness. Unresolved gaps still need intervention.</p>
+    </article>
+</section>
+
+<section class="metric-grid">
+    <article class="metric-card">
+        <span class="metric-label">Required frames ready</span>
+        <strong>{{ data.summary.required_ready }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Replay rows</span>
+        <strong>{{ data.replay|length|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Gap rows surfaced</span>
+        <strong>{{ data.gaps|length|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Warehouse frames</span>
+        <strong>{{ data.candles|length|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Replay ready</span>
+        <strong>{{ data.summary.replay_ready }}/{{ data.summary.replay_total }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Unresolved gaps</span>
+        <strong>{{ data.summary.unresolved_gaps|fmt_int }}</strong>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card chart-card">
+        <div class="card-head"><span class="eyebrow">Readiness mix</span></div>
+        <canvas id="startup-readiness"></canvas>
+    </article>
+    <article class="panel-card chart-card">
+        <div class="card-head"><span class="eyebrow">Gap status mix</span></div>
+        <canvas id="startup-gaps"></canvas>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Handoff completeness</span></div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>TF</th>
+                        <th>Role</th>
+                        <th>Basis</th>
+                        <th>Replay</th>
+                        <th>Ready</th>
+                        <th>Lag s</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.handoff %}
+                    <tr>
+                        <td>{{ row.timeframe }}</td>
+                        <td>{{ row.timeframe_role }}</td>
+                        <td>{{ row.readiness_basis }}</td>
+                        <td>{{ row.replay_status or '-' }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.handoff_ready else 'warn' }}">{{ 'ready' if row.handoff_ready else 'waiting' }}</span></td>
+                        <td>{{ row.live_lag_seconds|default('-', true) }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Replay readiness</span></div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>TF</th>
+                        <th>Mode</th>
+                        <th>Status</th>
+                        <th>Replayed to</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.replay %}
+                    <tr>
+                        <td>{{ row.timeframe }}</td>
+                        <td>{{ row.mode }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.status == 'READY' else 'warn' }}">{{ row.status }}</span></td>
+                        <td>{{ row.last_replayed_open_time|fmt_dt }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Candle readiness</span></div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>TF</th>
+                        <th>Earliest</th>
+                        <th>Latest</th>
+                        <th>Rows</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.candles %}
+                    <tr>
+                        <td>{{ row.timeframe }}</td>
+                        <td>{{ row.earliest_open_time|fmt_dt }}</td>
+                        <td>{{ row.latest_open_time|fmt_dt }}</td>
+                        <td>{{ row.row_count|fmt_int }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Gap audit feed</span></div>
+        <div class="table-wrap tall">
+            <table>
+                <thead>
+                    <tr>
+                        <th>TF</th>
+                        <th>Status</th>
+                        <th>Kind</th>
+                        <th>Supported by</th>
+                        <th>Seconds</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.gaps %}
+                    <tr>
+                        <td>{{ row.timeframe }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.gap_status == 'tolerated_broker_gap' else 'danger' }}">{{ row.gap_status }}</span></td>
+                        <td>{{ row.gap_kind }}</td>
+                        <td>{{ row.supported_by or '-' }}</td>
+                        <td>{{ row.gap_seconds|fmt_int }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="5" class="empty-state">No gap audits found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+</section>
+{% endblock %}
+{% block scripts %}
+<script type="application/json" data-chart-for="startup-readiness">{{ data.charts.readiness|tojson }}</script>
+<script type="application/json" data-chart-for="startup-gaps">{{ data.charts.gaps|tojson }}</script>
+{% endblock %}

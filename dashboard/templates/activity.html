@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero-grid activity-hero-grid">
+    <article class="hero-card large">
+        <div class="card-head">
+            <span class="eyebrow">Recent activity window</span>
+            <span class="status-pill info">last 48 hours</span>
+        </div>
+        <h2>Signals and trades are merged here into one recent operations surface so we can review what actually happened, in order, without leaving the dashboard.</h2>
+        <p class="lede">
+            This module keeps replay and live modes visible while still giving you a compact story: what was proposed, what was rejected, what opened, what closed, and what the last few days added or removed in PnL.
+        </p>
+        <div class="hero-stat-row">
+            <div class="hero-stat">
+                <span>Signal refs</span>
+                <strong>{{ data.summary.signal_refs_48h|fmt_int if data.summary else '0' }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Trades opened</span>
+                <strong>{{ data.summary.trades_opened_48h|fmt_int if data.summary else '0' }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Trades closed</span>
+                <strong>{{ data.summary.trades_closed_48h|fmt_int if data.summary else '0' }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Net PnL</span>
+                <strong>{{ data.summary.net_pnl_48h|fmt_money if data.summary else '-' }}</strong>
+            </div>
+        </div>
+    </article>
+    <article class="hero-card accent">
+        <div class="card-head"><span class="eyebrow">Latest activity</span></div>
+        {% if data.latest_activity %}
+        <h3>{{ data.latest_activity.activity_type }}</h3>
+        <p>{{ data.latest_activity.source_kind }} activity from {{ data.latest_activity.mode }} mode on {{ data.latest_activity.model_code or 'unknown model' }}.</p>
+        <div class="micro-meta">
+            <span>{{ data.latest_activity.activity_time|fmt_dt }}</span>
+            <span>{{ data.latest_activity.reference_id }}</span>
+            <span>{{ data.latest_activity.timeframe or 'n/a timeframe' }}</span>
+        </div>
+        {% else %}
+        <h3>No recent activity</h3>
+        <p>The 48-hour activity window is empty right now.</p>
+        {% endif %}
+    </article>
+    <article class="hero-card secondary">
+        <div class="card-head"><span class="eyebrow">Mode posture</span></div>
+        <div class="stack-list">
+            <div class="stack-item">
+                <span>Replay events</span>
+                <strong>{{ data.summary.replay_events_48h|fmt_int if data.summary else '0' }}</strong>
+            </div>
+            <div class="stack-item">
+                <span>Live events</span>
+                <strong>{{ data.summary.live_events_48h|fmt_int if data.summary else '0' }}</strong>
+            </div>
+            <div class="stack-item">
+                <span>Winning closes</span>
+                <strong>{{ data.summary.winning_trades_48h|fmt_int if data.summary else '0' }}</strong>
+            </div>
+            <div class="stack-item">
+                <span>Losing closes</span>
+                <strong>{{ data.summary.losing_trades_48h|fmt_int if data.summary else '0' }}</strong>
+            </div>
+        </div>
+    </article>
+</section>
+
+<section class="metric-grid">
+    <article class="metric-card">
+        <span class="metric-label">Signal events</span>
+        <strong>{{ data.summary.signal_events_48h|fmt_int if data.summary else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Candidates</span>
+        <strong>{{ data.summary.candidate_events_48h|fmt_int if data.summary else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Confirmed</span>
+        <strong>{{ data.summary.confirmed_events_48h|fmt_int if data.summary else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Rejected</span>
+        <strong>{{ data.summary.rejected_events_48h|fmt_int if data.summary else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Trade opens</span>
+        <strong>{{ data.summary.trades_opened_48h|fmt_int if data.summary else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Trade closes</span>
+        <strong>{{ data.summary.trades_closed_48h|fmt_int if data.summary else '0' }}</strong>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card chart-card">
+        <div class="card-head"><span class="eyebrow">Hourly activity</span></div>
+        <canvas id="activity-hourly"></canvas>
+    </article>
+    <article class="panel-card chart-card">
+        <div class="card-head"><span class="eyebrow">Daily net PnL</span></div>
+        <canvas id="activity-daily-pnl"></canvas>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card chart-card">
+        <div class="card-head"><span class="eyebrow">Event mix</span></div>
+        <canvas id="activity-event-mix"></canvas>
+    </article>
+    <article class="panel-card chart-card">
+        <div class="card-head"><span class="eyebrow">Mode mix</span></div>
+        <canvas id="activity-mode-mix"></canvas>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Recent daily summary</span></div>
+        <div class="table-wrap tall">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Signal refs</th>
+                        <th>Confirmed</th>
+                        <th>Rejected</th>
+                        <th>Opens</th>
+                        <th>Closes</th>
+                        <th>Wins</th>
+                        <th>Losses</th>
+                        <th>Net PnL</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.daily_summary %}
+                    <tr>
+                        <td>{{ row.activity_date }}</td>
+                        <td>{{ row.signal_refs|fmt_int }}</td>
+                        <td>{{ row.confirmed_signals|fmt_int }}</td>
+                        <td>{{ row.rejected_signals|fmt_int }}</td>
+                        <td>{{ row.trades_opened|fmt_int }}</td>
+                        <td>{{ row.trades_closed|fmt_int }}</td>
+                        <td>{{ row.wins|fmt_int }}</td>
+                        <td>{{ row.losses|fmt_int }}</td>
+                        <td>{{ row.net_pnl|fmt_money }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Activity timeline</span></div>
+        <div class="table-wrap tall">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>Kind</th>
+                        <th>Type</th>
+                        <th>Model</th>
+                        <th>TF</th>
+                        <th>Mode</th>
+                        <th>Reference</th>
+                        <th>Direction</th>
+                        <th>Detail</th>
+                        <th>PnL</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.timeline %}
+                    <tr>
+                        <td>{{ row.activity_time|fmt_dt }}</td>
+                        <td><span class="status-pill {{ 'info' if row.source_kind == 'signal' else 'ok' }}">{{ row.source_kind }}</span></td>
+                        <td>{{ row.activity_type }}</td>
+                        <td>{{ row.model_code or '-' }}</td>
+                        <td>{{ row.timeframe or '-' }}</td>
+                        <td><span class="status-pill {{ 'warn' if row.mode == 'historical_replay' else 'ok' }}">{{ row.mode }}</span></td>
+                        <td>{{ row.reference_id }}</td>
+                        <td>{{ row.direction or '-' }}</td>
+                        <td>{{ row.detail or '-' }}</td>
+                        <td>{{ row.pnl_cash|fmt_money if row.pnl_cash is not none else '-' }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="10" class="empty-state">No recent activity rows found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+</section>
+{% endblock %}
+{% block scripts %}
+<script type="application/json" data-chart-for="activity-hourly">{{ data.charts.hourly|tojson }}</script>
+<script type="application/json" data-chart-for="activity-daily-pnl">{{ data.charts.daily_pnl|tojson }}</script>
+<script type="application/json" data-chart-for="activity-event-mix">{{ data.charts.event_mix|tojson }}</script>
+<script type="application/json" data-chart-for="activity-mode-mix">{{ data.charts.mode_mix|tojson }}</script>
+{% endblock %}

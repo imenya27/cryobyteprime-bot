@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero-grid infra-hero-grid">
+    <article class="hero-card large">
+        <div class="card-head">
+            <span class="eyebrow">Infrastructure posture</span>
+            <span class="status-pill {{ 'ok' if data.integrity.status == 'ok' else 'danger' }}">{{ data.integrity.status }}</span>
+        </div>
+        <h2>Persistence and runtime health are being watched independently from the bot so operator trust is not blind.</h2>
+        <p class="lede">
+            The infra page ties together PostgreSQL event durability, Redis liveliness, offset progress, runtime snapshots, and the current integrity audit result.
+        </p>
+        <div class="hero-stat-row">
+            <div class="hero-stat">
+                <span>Redis</span>
+                <strong>{{ data.redis.status }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Events persisted</span>
+                <strong>{{ data.persistence.events.total_events|fmt_int if data.persistence.events else '0' }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Event age</span>
+                <strong>{{ data.persistence.summary.latest_event_age_seconds|default('-', true) }}s</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Snapshot age</span>
+                <strong>{{ data.persistence.summary.latest_snapshot_age_seconds|default('-', true) }}s</strong>
+            </div>
+        </div>
+    </article>
+    <article class="hero-card accent">
+        <div class="card-head"><span class="eyebrow">Integrity spotlight</span></div>
+        <h3>{{ data.integrity.handoff_integrity.handoff_rows_not_ready|fmt_int }} handoff rows not ready</h3>
+        <p>{{ data.integrity.gap_integrity.unresolved_gap_audits|fmt_int }} unresolved gaps and {{ data.integrity.gap_integrity.tolerated_gap_audits|fmt_int }} tolerated gaps currently tracked.</p>
+    </article>
+    <article class="hero-card secondary">
+        <div class="card-head"><span class="eyebrow">Offset posture</span></div>
+        <h3>{{ data.persistence.summary.offset_count|fmt_int }} consumer offsets</h3>
+        <p>Latest offset update age is {{ data.persistence.summary.latest_offset_age_seconds|default('-', true) }} seconds.</p>
+    </article>
+</section>
+
+<section class="metric-grid">
+    <article class="metric-card">
+        <span class="metric-label">Integrity status</span>
+        <strong>{{ data.integrity.status }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Redis</span>
+        <strong>{{ data.redis.status }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Persisted events</span>
+        <strong>{{ data.persistence.events.total_events|fmt_int if data.persistence.events else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Offsets tracked</span>
+        <strong>{{ data.persistence.offsets|length|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Latest event age</span>
+        <strong>{{ data.persistence.summary.latest_event_age_seconds|default('-', true) }}s</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Latest snapshot age</span>
+        <strong>{{ data.persistence.summary.latest_snapshot_age_seconds|default('-', true) }}s</strong>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card chart-card">
+        <div class="card-head"><span class="eyebrow">Persisted event mix</span></div>
+        <canvas id="infra-events"></canvas>
+    </article>
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Integrity summary</span></div>
+        <div class="stack-list">
+            <div class="stack-item"><span>Handoff rows not ready</span><strong>{{ data.integrity.handoff_integrity.handoff_rows_not_ready|fmt_int }}</strong></div>
+            <div class="stack-item"><span>Unresolved gap audits</span><strong>{{ data.integrity.gap_integrity.unresolved_gap_audits|fmt_int }}</strong></div>
+            <div class="stack-item"><span>Tolerated gap audits</span><strong>{{ data.integrity.gap_integrity.tolerated_gap_audits|fmt_int }}</strong></div>
+            <div class="stack-item"><span>Latest persisted event</span><strong>{{ data.persistence.events.latest_inserted_at|fmt_dt if data.persistence.events else '-' }}</strong></div>
+        </div>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Consumer offsets</span></div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Consumer</th>
+                        <th>Stream</th>
+                        <th>Offset</th>
+                        <th>Updated</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.persistence.offsets %}
+                    <tr>
+                        <td>{{ row.consumer_name }}</td>
+                        <td>{{ row.stream_name }}</td>
+                        <td>{{ row.last_stream_id }}</td>
+                        <td>{{ row.updated_at|fmt_dt }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="4" class="empty-state">No consumer offsets found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Recent runtime snapshots</span></div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Strategy</th>
+                        <th>Mode</th>
+                        <th>Time</th>
+                        <th>Balance</th>
+                        <th>Open trades</th>
+                        <th>Pending sweeps</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in data.persistence.snapshots %}
+                    <tr>
+                        <td>{{ row.strategy_code }}</td>
+                        <td>{{ row.mode }}</td>
+                        <td>{{ row.snapshot_time|fmt_dt }}</td>
+                        <td>{{ row.balance|fmt_money }}</td>
+                        <td>{{ row.open_trades_count|fmt_int }}</td>
+                        <td>{{ row.pending_sweeps_count|fmt_int }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="6" class="empty-state">No runtime snapshots found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+</section>
+{% endblock %}
+{% block scripts %}
+<script type="application/json" data-chart-for="infra-events">{{ data.persistence.charts.events|tojson }}</script>
+{% endblock %}

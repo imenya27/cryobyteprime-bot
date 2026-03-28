@@ -1,0 +1,81 @@
+# R75 Automated Trading System — Base Layer v1.0 Configuration
+# ================================================================
+# Six SMC building blocks. Five entry steps. Four machine states.
+# M15 (bias + zone + draw on liquidity) → M5 (sweep + CHoCH entry)
+#
+# Nothing from v4.3 is deleted. Features staged per Reintroduction Roadmap.
+# Run: python3 main_base.py
+
+account:
+  type: demo                    # 'demo' or 'real' — validated at startup
+  api_token: ENV                # loaded from DERIV_API_TOKEN environment variable
+  app_id: ENV                   # loaded from DERIV_APP_ID environment variable
+
+risk:
+  risk_per_trade:    0.010      # 1.0% flat — Section 5.2. Tiering added at Phase 5.
+  daily_loss_limit:  0.06       # 6%  → HALTED_DAILY. Auto-lifts next calendar day.
+  max_drawdown:      0.15       # 15% → PAUSED_DRAWDOWN. Does NOT auto-lift.
+  min_rr:            2.0        # 1:2 floor — Section 5.2. Raised to 1:3 at Phase 5.
+  max_concurrent:    3          # max simultaneous open positions — Section 3.2
+  breakeven_r:       1.0        # move SL to entry when profit reaches 1R — Section 3.2
+
+strategy:
+  swing_n:               3      # candles each side for pivot confirmation
+  atr_period:            14     # ATR period — standardised
+  atr_buffer_mult:       0.5    # SL ATR buffer multiplier (M5 CHoCH swing low ± 0.5xATR)
+  sweep_min_wick:        3.0    # minimum wick penetration in points for sweep
+  sweep_recency_candles: 5      # sweep older than 5 x 5-min candles is stale (~25 min)
+  zone_reaction_candles: 2      # candles for zone 50% midpoint close-back confirmation
+  equal_hl_threshold:    0.001  # 0.1% price proximity for EQH/EQL detection
+  min_choch_gap:         30     # minimum candles between consecutive CHoCH events
+
+timeframes:
+  htf:                          # M15 — bias, OB/FVG zone, EQH/EQL draw on liquidity
+    granularity: 900
+    label: "15m"
+    candles_bootstrap: 300
+  entry:                        # M5 — EQH/EQL sweep detection, CHoCH entry trigger
+    granularity: 300
+    label: "5m"
+    candles_bootstrap: 300
+
+# ── Redis key schema — Section 7.2 ───────────────────────────────────────────
+# Active at Base Layer:
+#   htf:bias_m15          BULLISH / BEARISH / NEUTRAL
+#   zone:active_ob        JSON {top, bottom, midpoint, status, direction}
+#   zone:active_fvg       JSON {top, bottom, midpoint, status, direction}
+#   zone:draw_on_liq      JSON {level, direction, type}  ← EQH or EQL
+#   state:machine         SCANNING / AWAITING_SWEEP / AWAITING_ENTRY / IN_TRADE
+#   risk:daily_loss       running daily P&L fraction
+#   risk:hwm              high water mark balance
+#   control:kill_switch   0 or 1
+#   base:trade            JSON {entry, sl, tp, direction, position_size, rr}
+#   base:sweep            JSON {level, extreme, candles_elapsed}
+# Dormant until phase:
+#   po3:phase             Phase 3
+#   po3:accumulation_*    Phase 3
+#   order:mode            Phase 6
+
+# ── Invalidation conditions — Section 4.2 ────────────────────────────────────
+# ALL SIX from the table are active. The document note saying "three conditions"
+# refers to the three primary structural ones. All six in the table are wired.
+invalidation:
+  htf_bias_flip:         true   # M15 CHoCH opposite direction → SCANNING
+  zone_invalid:          true   # price closes through far boundary → SCANNING
+  zone_reaction_failed:  true   # no 50% midpoint close-back within 2 candles → SCANNING
+  sweep_stale:           true   # sweep > sweep_recency_candles old → SCANNING
+  daily_circuit_breaker: true   # 6% daily loss → HALTED_DAILY
+  rr_insufficient:       true   # RR < 1:2 at order placement → SCANNING
+
+# ── Reintroduction Roadmap — phase tracker ────────────────────────────────────
+# Phase 2: 4H master trend filter
+# Phase 3: PO3 accumulation range + Asian session sweep boundary check
+# Phase 4: OTE 62-79% as draw on liquidity / TP1 reference
+# Phase 5: Causing OB hierarchy, 8-tier confluence ranking, risk tiering, min_rr → 1:3
+# Phase 6: Mode A/B, Distribution Stall, full 8-condition structural invalidation
+# Phase 7: Full 4H > 1H > 15m > 5m stack + all v4.3 entry logic
+active_phase: 1
+
+data:
+  dev_dataset_path:   data/dev
+  final_dataset_path: data/final

@@ -9,12 +9,19 @@ __pycache__/
 *.egg-info/
 venv/
 .venv/
+.pytest_cache/
 
 # Logs — too large for git
 logs/
 
 # Data — large CSV files tracked separately
 data/
+
+# Local temp / backup artifacts
+backup/
+.tmp/
+.tmp*/
+dump.rdb
 
 # IDE
 .vscode/

@@ -59,7 +59,10 @@ risk:
   risk_per_trade_min:  0.0075
   daily_loss_limit:    0.06
   max_drawdown:        0.15
-  min_rr:              2.0
+  min_rr:              3.0        # raised from 2.0 — hard floor all trades (v4.2)
+  min_rr_mode_b_floor: 3.0        # Mode B same floor, naturally achieves 4-5 (v4.2)
+  rr_target_mode_a:    3.5        # aspirational Mode A — logged, does not block
+  rr_target_mode_b:    4.5        # aspirational Mode B — logged, does not block
   max_concurrent:      3
 
 strategy:
@@ -77,6 +80,16 @@ strategy:
   ote_max_fib:           0.79
   ote_sweet_spot:        0.705
   zone_reaction_candles: 2
+
+invalidation:
+  require_htf_bias_intact:     true   # conditions 1,2,3 — 4H/1H/15m CHoCH flip cancel order
+  require_po3_phase_intact:    true   # condition 5 — Asian session reset cancels order
+  require_zone_intact:         true   # condition 6 — zone far boundary breach cancels order
+  require_ote_intact:          true   # condition 7 — 79% retracement breach cancels order
+  require_target_intact:       true   # condition 8 — draw on liquidity swept cancels order
+  opposite_sweep_invalidates:  true   # condition 4 — opposite sweep cancels order
+  distribution_stall_cycles:   2      # failed oscillation cycles before DISTRIBUTION_STALL
+  nested_liquidity_mode:       true   # enables Mode B monitoring inside OTE zone
 
 po3:
   asian_session_start: "00:00"

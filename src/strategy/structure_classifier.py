@@ -40,14 +40,52 @@ Section 7.3 asyncio lock usage:
 
 from __future__ import annotations
 
+import logging
 import numpy as np
-import structlog
 from dataclasses import dataclass, field
 from typing import Optional
 
 from src.strategy.swing_detector import detect_swings, compute_atr
 
-log = structlog.get_logger()
+try:
+    import structlog
+except ModuleNotFoundError:
+    class _FallbackBoundLogger:
+        """Small subset of structlog's bound logger API used in this project."""
+
+        def __init__(self, logger: logging.Logger, context: Optional[dict] = None):
+            self._logger = logger
+            self._context = context or {}
+
+        def bind(self, **kwargs):
+            return _FallbackBoundLogger(self._logger, {**self._context, **kwargs})
+
+        def _emit(self, level: int, event: str, **kwargs):
+            payload = {**self._context, **kwargs}
+            if payload:
+                self._logger.log(level, "%s | %s", event, payload)
+            else:
+                self._logger.log(level, event)
+
+        def info(self, event: str, **kwargs):
+            self._emit(logging.INFO, event, **kwargs)
+
+        def warning(self, event: str, **kwargs):
+            self._emit(logging.WARNING, event, **kwargs)
+
+        def error(self, event: str, **kwargs):
+            self._emit(logging.ERROR, event, **kwargs)
+
+        def exception(self, event: str, **kwargs):
+            self._emit(logging.ERROR, event, **kwargs)
+
+    fallback_logger = logging.getLogger("structure_classifier")
+    if not fallback_logger.handlers:
+        fallback_logger.addHandler(logging.NullHandler())
+    fallback_logger.setLevel(logging.CRITICAL)
+    log = _FallbackBoundLogger(fallback_logger)
+else:
+    log = structlog.get_logger()
 
 # ── Bias constants ────────────────────────────────────────────────────────────
 

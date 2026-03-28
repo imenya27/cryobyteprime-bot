@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ title }} | {{ page_title }}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', path='dashboard.css') }}">
+</head>
+<body data-refresh-seconds="{{ refresh_seconds }}">
+    <div class="page-shell">
+        <aside class="sidebar">
+            <div class="brand-block">
+                <div class="brand-kicker">Deriv Volatility 75</div>
+                <div class="brand-title">R75 Control Room</div>
+                <div class="brand-subtitle">Read-only monitoring surface for the live strategy stack.</div>
+            </div>
+            <nav class="nav-links">
+                <a class="nav-link {% if page == 'overview' %}active{% endif %}" href="/overview">Overview</a>
+                <a class="nav-link {% if page == 'startup' %}active{% endif %}" href="/startup">Startup</a>
+                <a class="nav-link {% if page == 'warehouse' %}active{% endif %}" href="/warehouse">Warehouse</a>
+                <a class="nav-link {% if page == 'signals' %}active{% endif %}" href="/signals">Signals</a>
+                <a class="nav-link {% if page == 'trades' %}active{% endif %}" href="/trades">Trades</a>
+                <a class="nav-link {% if page == 'activity' %}active{% endif %}" href="/activity">Activity</a>
+                <a class="nav-link {% if page == 'infra' %}active{% endif %}" href="/infra">Infra</a>
+            </nav>
+            <div class="sidebar-foot">
+                <div class="meta-block">
+                    <span class="meta-label">Strategy</span>
+                    <span class="meta-value">{{ strategy_code }}</span>
+                </div>
+                <div class="meta-block">
+                    <span class="meta-label">Symbol</span>
+                    <span class="meta-value">{{ symbol }}</span>
+                </div>
+                <div class="meta-block">
+                    <span class="meta-label">UTC Now</span>
+                    <span class="meta-value">{{ utc_now|fmt_dt }}</span>
+                </div>
+                <div class="sidebar-actions">
+                    <a class="ghost-link" href="/health">Health</a>
+                    <a class="ghost-link" href="/api/docs">API Docs</a>
+                </div>
+            </div>
+        </aside>
+        <main class="main-panel">
+            <header class="topbar">
+                <div class="topbar-copy">
+                    <div class="eyebrow">Operational monitoring</div>
+                    <h1>{{ page_title }}</h1>
+                    <p class="topbar-summary">{{ page_summary }}</p>
+                    <div class="page-chips">
+                        <span class="page-chip">Strategy {{ strategy_code }}</span>
+                        <span class="page-chip">Symbol {{ symbol }}</span>
+                        <span class="page-chip">UTC {{ utc_now|fmt_dt }}</span>
+                    </div>
+                </div>
+                <div class="topbar-actions">
+                    <button class="toggle-btn" id="auto-refresh-toggle" type="button">Auto refresh on</button>
+                    <div class="refresh-chip">Refresh in <span id="refresh-countdown">{{ refresh_seconds }}</span>s</div>
+                    <a class="primary-btn" href="{{ request.url.path }}">Refresh now</a>
+                </div>
+            </header>
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script src="{{ url_for('static', path='dashboard.js') }}"></script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>
