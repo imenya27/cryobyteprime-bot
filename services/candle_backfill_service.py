@@ -34,6 +34,7 @@ from src.persistence.candle_history import (
     parse_timeframes,
     rows_to_dataframe,
     runtime_window_days,
+    summarize_frame_coverage,
     timeframe_seconds,
     validate_timeframe_rows,
     window_start_ms,
@@ -767,13 +768,7 @@ async def find_blocking_history_gaps(
             history_days=history_days,
         )
         expected_rows = int(((end_s - start_s) // timeframe_seconds(tf)) + 1)
-        coverage = await pg.get_candle_coverage(
-            symbol=symbol,
-            timeframe=tf,
-            start_ms=start_s * 1000,
-            end_ms=end_s * 1000,
-            expected_step_ms=timeframe_seconds(tf) * 1000,
-        )
+        coverage = summarize_frame_coverage(df, tf)
         latest_ms = await pg.get_latest_candle_ts(symbol=symbol, timeframe=tf)
         segments = history_missing_segments(
             df,

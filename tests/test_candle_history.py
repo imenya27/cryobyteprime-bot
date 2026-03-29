@@ -10,6 +10,7 @@ from src.persistence.candle_history import (
     history_missing_segments,
     rows_to_dataframe,
     runtime_window_days,
+    summarize_frame_coverage,
     validate_timeframe_rows,
     window_start_ms,
 )
@@ -54,6 +55,25 @@ def test_detect_gaps_flags_missing_segments() -> None:
     assert gaps[0].prev_epoch_s == 1120
     assert gaps[0].next_epoch_s == 1300
     assert gaps[0].gap_seconds == 180
+
+
+def test_summarize_frame_coverage_reports_first_gap() -> None:
+    df = pd.DataFrame(
+        {
+            "epoch": [1000, 1060, 1120, 1300, 1360],
+            "open": [1, 1, 1, 1, 1],
+            "high": [2, 2, 2, 2, 2],
+            "low": [0.5, 0.5, 0.5, 0.5, 0.5],
+            "close": [1.5, 1.5, 1.5, 1.5, 1.5],
+        }
+    )
+    summary = summarize_frame_coverage(df, "M1")
+    assert summary["row_count"] == 5
+    assert summary["min_ms"] == 1_000_000
+    assert summary["max_ms"] == 1_360_000
+    assert summary["gap_count"] == 1
+    assert summary["first_gap_prev_ms"] == 1_120_000
+    assert summary["first_gap_next_ms"] == 1_300_000
 
 
 def test_validate_timeframe_rows_accepts_clean_rows() -> None:

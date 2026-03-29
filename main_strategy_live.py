@@ -69,6 +69,7 @@ from src.persistence.candle_history import (
     expand_timeframes_with_neighbors,
     history_missing_segments,
     parse_timeframes,
+    summarize_frame_coverage,
 )
 from src.persistence.emit_event import EventEmitter
 from src.persistence.postgres_store import PostgresStore
@@ -1623,14 +1624,7 @@ async def main() -> None:
                 blocking_segments=blocking_segments,
                 reference_now_ms=now_ms,
             )
-            step_ms = STORAGE_TF_SECONDS[tf] * 1000
-            coverage = await pg_store.get_candle_coverage(
-                symbol=symbol,
-                timeframe=tf,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                expected_step_ms=step_ms,
-            )
+            coverage = summarize_frame_coverage(frame, tf)
             row_count = int(coverage["row_count"] or 0)
             min_ms = coverage["min_ms"]
             max_ms = coverage["max_ms"]

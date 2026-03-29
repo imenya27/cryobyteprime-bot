@@ -240,6 +240,38 @@ def detect_gaps(df: pd.DataFrame, timeframe: str) -> list[GapInfo]:
     return gaps
 
 
+def summarize_frame_coverage(df: pd.DataFrame | None, timeframe: str) -> dict[str, int | None]:
+    tf = normalize_timeframe(timeframe)
+    if df is None or df.empty:
+        return {
+            "row_count": 0,
+            "min_ms": None,
+            "max_ms": None,
+            "gap_count": 0,
+            "first_gap_prev_ms": None,
+            "first_gap_next_ms": None,
+        }
+
+    frame = (
+        df[["epoch"]]
+        .dropna()
+        .astype({"epoch": "int64"})
+        .drop_duplicates(subset="epoch", keep="last")
+        .sort_values("epoch")
+        .reset_index(drop=True)
+    )
+    gaps = detect_gaps(frame, tf)
+    first_gap = gaps[0] if gaps else None
+    return {
+        "row_count": int(len(frame)),
+        "min_ms": int(frame.iloc[0]["epoch"]) * 1000 if len(frame) else None,
+        "max_ms": int(frame.iloc[-1]["epoch"]) * 1000 if len(frame) else None,
+        "gap_count": int(len(gaps)),
+        "first_gap_prev_ms": int(first_gap.prev_epoch_s) * 1000 if first_gap else None,
+        "first_gap_next_ms": int(first_gap.next_epoch_s) * 1000 if first_gap else None,
+    }
+
+
 def history_missing_segments(
     df: pd.DataFrame,
     timeframe: str,
