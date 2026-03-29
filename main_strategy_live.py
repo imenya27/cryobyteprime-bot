@@ -72,8 +72,8 @@ from src.persistence.candle_history import (
 )
 from src.persistence.emit_event import EventEmitter
 from src.persistence.postgres_store import PostgresStore
+from src.runtime_symbol import validate_runtime_symbol
 from src.state.redis_client import RedisClient
-from src.symbols import normalize_runtime_symbol
 from services.candle_backfill_service import (
     apply_retention,
     find_runtime_gaps,
@@ -1334,14 +1334,7 @@ async def main() -> None:
     log.info("strategy_live_starting")
 
     config = load_runtime_config()
-    configured_symbol = os.getenv("SYMBOL", "R_75")
-    symbol = normalize_runtime_symbol(configured_symbol, default="R_75")
-    if symbol != configured_symbol:
-        log.warning(
-            "symbol_normalized",
-            configured_symbol=configured_symbol,
-            normalized_symbol=symbol,
-        )
+    symbol = validate_runtime_symbol(os.getenv("SYMBOL", "R_75"))
     requested_mode = os.getenv("LIVE_EXECUTION_MODE", "detect_only")
     auto_execute_on_demo = _as_bool(os.getenv("AUTO_EXECUTE_ON_DEMO"), default=False)
     persistence_mode = _normalize_persistence_mode(os.getenv("PERSISTENCE_MODE", "shadow"))

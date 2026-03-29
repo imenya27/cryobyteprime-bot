@@ -38,7 +38,7 @@ from src.persistence.candle_history import (
     validate_timeframe_rows,
     window_start_ms,
 )
-from src.symbols import normalize_runtime_symbol
+from src.runtime_symbol import validate_runtime_symbol
 
 if TYPE_CHECKING:
     from src.persistence.postgres_store import PostgresStore
@@ -1001,14 +1001,7 @@ async def run() -> None:
 
     history_days = max(1, int(os.getenv("CANDLE_HISTORY_DAYS", "365")))
     batch_size = max(100, int(os.getenv("CANDLE_BACKFILL_BATCH", "5000")))
-    configured_symbol = os.getenv("SYMBOL", "R_75")
-    symbol = normalize_runtime_symbol(configured_symbol, default="R_75")
-    if symbol != configured_symbol:
-        log.warning(
-            "symbol_normalized",
-            configured_symbol=configured_symbol,
-            normalized_symbol=symbol,
-        )
+    symbol = validate_runtime_symbol(os.getenv("SYMBOL", "R_75"))
     deriv_app_id = os.getenv("DERIV_APP_ID", "1089")
     deriv_token = os.getenv("DERIV_API_TOKEN", "")
     seed_csv = _as_bool(os.getenv("CANDLE_BACKFILL_SEED_CSV"), default=False)
