@@ -1476,6 +1476,10 @@ async def main() -> None:
         default=60,
         minimum=1,
     )
+    historical_replay_persist_detectors = _as_bool(
+        os.getenv("HISTORICAL_REPLAY_PERSIST_DETECTORS"),
+        default=False,
+    )
     gap_blocked = False
     gap_healing_lock = asyncio.Lock()
     last_gap_heal_attempt_monotonic = 0.0
@@ -1735,6 +1739,7 @@ async def main() -> None:
             required_timeframes=required_history_timeframes,
             initial_balance=live_balance,
             mode="historical_replay",
+            persist_detector_records=historical_replay_persist_detectors,
         )
         log.info("startup_historical_replay_status", **replay)
         return replay

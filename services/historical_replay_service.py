@@ -43,6 +43,7 @@ async def run_historical_replay_once(
     required_timeframes: tuple[str, ...],
     initial_balance: float = 10000.0,
     mode: str = "historical_replay",
+    persist_detector_records: bool = False,
 ) -> dict[str, Any]:
     coverage: dict[str, dict[str, int | None]] = {}
     for timeframe in required_timeframes:
@@ -110,20 +111,21 @@ async def run_historical_replay_once(
                 conn=conn,
             )
 
-            for record in engine.detector_records:
-                await pg.record_detector_observation(
-                    detector_code=record["detector_code"],
-                    timeframe=record["timeframe"],
-                    observation_type=record["observation_type"],
-                    observation_key=record["observation_key"],
-                    observed_time_ms=int(record["observed_time_ms"]),
-                    payload=record["payload"],
-                    strategy_code=strategy_code,
-                    symbol=symbol,
-                    source="historical_replay",
-                    mode=mode,
-                    conn=conn,
-                )
+            if persist_detector_records:
+                for record in engine.detector_records:
+                    await pg.record_detector_observation(
+                        detector_code=record["detector_code"],
+                        timeframe=record["timeframe"],
+                        observation_type=record["observation_type"],
+                        observation_key=record["observation_key"],
+                        observed_time_ms=int(record["observed_time_ms"]),
+                        payload=record["payload"],
+                        strategy_code=strategy_code,
+                        symbol=symbol,
+                        source="historical_replay",
+                        mode=mode,
+                        conn=conn,
+                    )
 
             for record in engine.signal_records:
                 await pg.record_signal_event(
@@ -183,6 +185,9 @@ async def run_historical_replay_once(
                     details={
                         "rows": len(candles_by_tf.get(timeframe, [])),
                         "detector_records": len(engine.detector_records),
+                        "persisted_detector_records": (
+                            len(engine.detector_records) if persist_detector_records else 0
+                        ),
                         "signal_records": len(engine.signal_records),
                         "trade_records": len(engine.trade_records),
                     },
@@ -211,6 +216,7 @@ async def run_historical_replay_once(
         "common_start_ms": common_start_ms,
         "common_end_ms": common_end_ms,
         "detector_records": len(engine.detector_records),
+        "persisted_detector_records": len(engine.detector_records) if persist_detector_records else 0,
         "signal_records": len(engine.signal_records),
         "trade_records": len(engine.trade_records),
         "closed_trades": len(result.trades),
