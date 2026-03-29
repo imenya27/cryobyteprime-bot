@@ -71,6 +71,7 @@ from src.persistence.candle_history import (
     parse_timeframes,
     summarize_frame_coverage,
 )
+from src.persistence.detector_state import compact_observation_key
 from src.persistence.emit_event import EventEmitter
 from src.persistence.postgres_store import PostgresStore
 from src.runtime_symbol import validate_runtime_symbol
@@ -720,11 +721,12 @@ class LiveStrategyDetector:
         if self.pg is None:
             return
         try:
+            compacted_key = compact_observation_key(observation_type, observation_key)
             await self.pg.record_detector_observation(
                 detector_code=detector_code,
                 timeframe=timeframe,
                 observation_type=observation_type,
-                observation_key=observation_key,
+                observation_key=compacted_key,
                 observed_time_ms=observed_time_ms,
                 payload=payload,
                 strategy_code=self.strategy_id,
