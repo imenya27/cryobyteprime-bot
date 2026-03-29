@@ -8,6 +8,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', path='dashboard.css') }}">
+    {% if inline_dashboard_css %}
+    <style>{{ inline_dashboard_css | safe }}</style>
+    {% endif %}
 </head>
 <body data-refresh-seconds="{{ refresh_seconds }}">
     <div class="page-shell">

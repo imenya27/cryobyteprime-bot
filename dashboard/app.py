@@ -17,6 +17,12 @@ from dashboard.db import create_pool
 from dashboard.queries import DashboardQueryService
 
 BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+INLINE_DASHBOARD_CSS = (
+    (STATIC_DIR / "dashboard.css").read_text(encoding="utf-8")
+    if (STATIC_DIR / "dashboard.css").exists()
+    else ""
+)
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 
@@ -148,6 +154,7 @@ def _base_context(request: Request, page: str) -> dict[str, Any]:
         "strategy_code": settings.strategy_code,
         "symbol": settings.symbol,
         "utc_now": datetime.now(timezone.utc),
+        "inline_dashboard_css": INLINE_DASHBOARD_CSS,
     }
 
 
