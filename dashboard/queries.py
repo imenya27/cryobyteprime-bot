@@ -1069,7 +1069,7 @@ class DashboardQueryService:
                 SELECT
                     sp.signal_id,
                     COALESCE(sm.model_code, 'unknown') AS model_code,
-                    sig_tf.timeframe AS timeframe,
+                    sp.metadata->>'timeframe' AS timeframe,
                     sp.mode,
                     sp.direction,
                     sp.status,
@@ -1084,14 +1084,6 @@ class DashboardQueryService:
                 JOIN strategies s ON s.strategy_id = sp.strategy_id
                 LEFT JOIN strategy_models sm ON sm.model_id = sp.model_id
                 LEFT JOIN instruments i ON i.instrument_id = sp.instrument_id
-                LEFT JOIN LATERAL (
-                    SELECT tf.code AS timeframe
-                    FROM strategy_signal_events sse
-                    LEFT JOIN timeframes tf ON tf.timeframe_id = sse.timeframe_id
-                    WHERE sse.signal_id = sp.signal_id
-                    ORDER BY sse.event_time DESC NULLS LAST, sse.signal_event_id DESC
-                    LIMIT 1
-                ) sig_tf ON TRUE
                 WHERE s.strategy_code = $1 AND (i.symbol = $2 OR i.symbol IS NULL)
                 ORDER BY COALESCE(sp.exit_time, sp.entry_time, sp.updated_at) DESC
                 LIMIT 40

@@ -93,7 +93,7 @@
                 <p>Enter your admin credentials to access the dashboard.</p>
             </div>
 
-            <form method="POST" action="{{ url_for('login_post') if login_post_url is not defined else login_post_url }}">
+            <form method="POST" action="/login">
                 {% if csrf_token is defined %}
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 {% endif %}
