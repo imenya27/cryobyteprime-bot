@@ -14,7 +14,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from redis.asyncio import Redis
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.middleware.proxy_headers import ProxyHeadersMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from dashboard.config import DashboardSettings, get_settings
@@ -176,7 +175,6 @@ app = FastAPI(
     docs_url="/api/docs",
     redoc_url="/api/redoc",
 )
-app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 app.add_middleware(AuthGateMiddleware)
 app.add_middleware(
     SessionMiddleware,
