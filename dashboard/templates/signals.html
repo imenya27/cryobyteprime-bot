@@ -1,171 +1,181 @@
 {% extends "base.html" %}
 {% block content %}
+
 <section class="hero-grid signals-hero-grid">
     <article class="hero-card large">
         <div class="card-head">
-            <span class="eyebrow">Signal intelligence</span>
-            <span class="status-pill {{ 'ok' if data.latest_signal else 'warn' }}">{{ data.latest_signal.latest_event_type if data.latest_signal else 'no signal state' }}</span>
+            <span class="eyebrow">Signal pipeline</span>
+            <span class="status-pill {{ 'ok' if data.summary.pipeline_healthy else 'warn' }}">{{ 'healthy' if data.summary.pipeline_healthy else 'degraded' }}</span>
         </div>
-        <h2>The dashboard is surfacing what the strategy currently believes, not just what it traded.</h2>
-        <p class="lede">
-            We persist both detector outputs and signal states so future analytics and AI layers can learn from accepted, rejected, and invalidated setups.
-        </p>
+        <h2>{{ data.summary.total_refs|fmt_int }} signal refs &middot; {{ data.summary.confirmed|fmt_int }} confirmed &middot; {{ data.summary.rejected|fmt_int }} rejected.</h2>
+        <p class="lede">Signal generation, candidate filtering, and confirmation pipeline across all active model codes. Confirmation rate is the fraction of signal refs that reached the confirmed state and were eligible for trade open.</p>
         <div class="hero-stat-row">
             <div class="hero-stat">
-                <span>Signal states</span>
-                <strong>{{ data.summary.signal_states|fmt_int }}</strong>
+                <span>Refs total</span>
+                <strong>{{ data.summary.total_refs|fmt_int }}</strong>
             </div>
             <div class="hero-stat">
-                <span>Detector states</span>
-                <strong>{{ data.summary.detector_states|fmt_int }}</strong>
+                <span>Confirmed</span>
+                <strong>{{ data.summary.confirmed|fmt_int }}</strong>
             </div>
             <div class="hero-stat">
-                <span>Signal age</span>
-                <strong>{{ data.summary.latest_signal_age_seconds|default('-', true) }}s</strong>
+                <span>Rejected</span>
+                <strong>{{ data.summary.rejected|fmt_int }}</strong>
             </div>
             <div class="hero-stat">
-                <span>Detector age</span>
-                <strong>{{ data.summary.latest_detector_age_seconds|default('-', true) }}s</strong>
+                <span>Conf. rate</span>
+                <strong>{{ data.summary.confirm_rate|fmt_pct }}</strong>
             </div>
         </div>
     </article>
+
     <article class="hero-card accent">
-        <div class="card-head"><span class="eyebrow">Latest signal spotlight</span></div>
+        <div class="card-head"><span class="eyebrow">Latest signal</span></div>
         {% if data.latest_signal %}
-        <h3>{{ data.latest_signal.model_code or 'unknown model' }}</h3>
-        <p>{{ data.latest_signal.latest_event_type }} on {{ data.latest_signal.timeframe or 'n/a' }} in {{ data.latest_signal.mode }} mode.</p>
+        <h3>{{ data.latest_signal.model_code }} &mdash; {{ data.latest_signal.state }}</h3>
+        <p>{{ data.latest_signal.direction }} on {{ data.latest_signal.timeframe }} at {{ data.latest_signal.signal_time|fmt_dt }}. Strength {{ data.latest_signal.signal_strength|fmt_pct }}.</p>
         <div class="micro-meta">
-            <span>{{ data.latest_signal.latest_event_time|fmt_dt }}</span>
-            <span>{{ data.latest_signal.latest_reason or 'no reason attached' }}</span>
+            <span>{{ data.latest_signal.mode }}</span>
+            <span>{{ data.latest_signal.signal_ref }}</span>
         </div>
         {% else %}
-        <h3>No signal spotlight yet</h3>
-        <p>The latest-state view has not surfaced a signal row yet.</p>
+        <h3>No signals yet</h3>
+        <p>No signal refs found in the current window.</p>
         {% endif %}
     </article>
+
     <article class="hero-card secondary">
-        <div class="card-head"><span class="eyebrow">Latest detector spotlight</span></div>
-        {% if data.latest_detector %}
-        <h3>{{ data.latest_detector.detector_code }}</h3>
-        <p>{{ data.latest_detector.observation_type }} observed on {{ data.latest_detector.timeframe or 'global' }}.</p>
-        <div class="micro-meta">
-            <span>{{ data.latest_detector.observed_time|fmt_dt }}</span>
-            <span>{{ data.latest_detector.observation_key }}</span>
+        <div class="card-head"><span class="eyebrow">Candidate pipeline</span></div>
+        <div class="stack-list">
+            <div class="stack-item">
+                <span>Candidates</span>
+                <strong>{{ data.summary.candidates|fmt_int }}</strong>
+            </div>
+            <div class="stack-item">
+                <span>Screened out</span>
+                <strong>{{ data.summary.screened_out|fmt_int }}</strong>
+            </div>
+            <div class="stack-item">
+                <span>Passed to confirm</span>
+                <strong>{{ data.summary.passed_to_confirm|fmt_int }}</strong>
+            </div>
+            <div class="stack-item">
+                <span>Active detectors</span>
+                <strong>{{ data.summary.active_detectors|fmt_int }}</strong>
+            </div>
         </div>
-        {% else %}
-        <h3>No detector spotlight yet</h3>
-        <p>The detector-state warehouse has not surfaced a latest row yet.</p>
-        {% endif %}
     </article>
 </section>
 
-<section class="panel-grid panel-grid-3">
+<section class="metric-grid">
+    <article class="metric-card">
+        <span class="metric-label">Signal refs</span>
+        <strong>{{ data.summary.total_refs|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Confirmed</span>
+        <strong>{{ data.summary.confirmed|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Rejected</span>
+        <strong>{{ data.summary.rejected|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Conf. rate</span>
+        <strong>{{ data.summary.confirm_rate|fmt_pct }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Models</span>
+        <strong>{{ data.summary.model_count|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Detectors</span>
+        <strong>{{ data.summary.active_detectors|fmt_int }}</strong>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
     <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Signal event mix</span></div>
+        <div class="card-head"><span class="eyebrow">Signal events over time</span></div>
         <canvas id="signals-events"></canvas>
     </article>
     <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Detector mix</span></div>
+        <div class="card-head"><span class="eyebrow">Model signal mix</span></div>
+        <canvas id="signals-models"></canvas>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    <article class="panel-card chart-card">
+        <div class="card-head"><span class="eyebrow">Detector throughput</span></div>
         <canvas id="signals-detectors"></canvas>
     </article>
     <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Latest state mix</span></div>
+        <div class="card-head"><span class="eyebrow">Latest signal states</span></div>
         <canvas id="signals-latest-states"></canvas>
     </article>
 </section>
 
 <section class="panel-grid panel-grid-2">
-    <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Latest states by model</span></div>
-        <canvas id="signals-models"></canvas>
-    </article>
     <article class="panel-card">
-        <div class="card-head"><span class="eyebrow">Detector observation mix</span></div>
-        <div class="stack-list">
-            {% for row in data.detector_observation_mix %}
-            <div class="stack-item">
-                <span>{{ row.observation_type }}</span>
-                <strong>{{ row.total|fmt_int }}</strong>
-            </div>
-            {% else %}
-            <div class="empty-state">No detector observation mix available.</div>
-            {% endfor %}
+        <div class="card-head"><span class="eyebrow">Signal log</span></div>
+        <p class="table-note">Direction is only available once a trade-side exists. Candidate and rejected rows show <strong>Not applicable</strong> by design.</p>
+        <div class="table-wrap tall">
+            <table>
+                <thead>
+                    <tr><th>Time</th><th>Model</th><th>TF</th><th>Dir</th><th>State</th><th>Strength</th><th>Mode</th><th>Ref</th></tr>
+                </thead>
+                <tbody>
+                    {% for row in data.signal_log %}
+                    <tr>
+                        <td>{{ row.signal_time|fmt_dt }}</td>
+                        <td>{{ row.model_code }}</td>
+                        <td>{{ row.timeframe }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.direction == 'LONG' else ('info' if row.direction == 'SHORT' else 'muted') }}">{{ row.direction }}</span></td>
+                        <td><span class="status-pill {{ 'ok' if row.state == 'confirmed' else ('warn' if row.state == 'candidate' else 'danger') }}">{{ row.state }}</span></td>
+                        <td>{{ row.signal_strength|fmt_pct }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.mode == 'live' else 'warn' }}">{{ row.mode }}</span></td>
+                        <td>{{ row.signal_ref }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="8" class="empty-state">No signal rows found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+
+    <article class="panel-card">
+        <div class="card-head"><span class="eyebrow">Model performance</span></div>
+        <div class="table-wrap tall">
+            <table>
+                <thead>
+                    <tr><th>Model</th><th>TF</th><th>Refs</th><th>Conf.</th><th>Rej.</th><th>Rate</th><th>Avg strength</th></tr>
+                </thead>
+                <tbody>
+                    {% for row in data.model_stats %}
+                    <tr>
+                        <td>{{ row.model_code }}</td>
+                        <td>{{ row.timeframe }}</td>
+                        <td>{{ row.total_refs|fmt_int }}</td>
+                        <td>{{ row.confirmed|fmt_int }}</td>
+                        <td>{{ row.rejected|fmt_int }}</td>
+                        <td>{{ row.confirm_rate|fmt_pct }}</td>
+                        <td>{{ row.avg_strength|fmt_pct }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="7" class="empty-state">No model stats found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
         </div>
     </article>
 </section>
 
-<section class="panel-grid panel-grid-2">
-    <article class="panel-card">
-        <div class="card-head"><span class="eyebrow">Latest signal states</span></div>
-        <div class="table-wrap tall">
-            <table>
-                <thead>
-                    <tr>
-                        <th>Ref</th>
-                        <th>Model</th>
-                        <th>TF</th>
-                        <th>Mode</th>
-                        <th>Event</th>
-                        <th>Time</th>
-                        <th>Reason</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for row in data.signals %}
-                    <tr>
-                        <td>{{ row.signal_ref }}</td>
-                        <td>{{ row.model_code or '-' }}</td>
-                        <td>{{ row.timeframe or '-' }}</td>
-                        <td>{{ row.mode }}</td>
-                        <td>{{ row.latest_event_type }}</td>
-                        <td>{{ row.latest_event_time|fmt_dt }}</td>
-                        <td>{{ row.latest_reason or '-' }}</td>
-                    </tr>
-                    {% else %}
-                    <tr><td colspan="7" class="empty-state">No signal-state rows found.</td></tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-    </article>
-    <article class="panel-card">
-        <div class="card-head"><span class="eyebrow">Latest detector states</span></div>
-        <div class="table-wrap tall">
-            <table>
-                <thead>
-                    <tr>
-                        <th>Detector</th>
-                        <th>TF</th>
-                        <th>Mode</th>
-                        <th>Type</th>
-                        <th>Key</th>
-                        <th>Observed</th>
-                        <th>Payload</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for row in data.detectors %}
-                    <tr>
-                        <td>{{ row.detector_code }}</td>
-                        <td>{{ row.timeframe or '-' }}</td>
-                        <td>{{ row.mode }}</td>
-                        <td>{{ row.observation_type }}</td>
-                        <td>{{ row.observation_key }}</td>
-                        <td>{{ row.observed_time|fmt_dt }}</td>
-                        <td>{{ row.payload|payload_excerpt }}</td>
-                    </tr>
-                    {% else %}
-                    <tr><td colspan="7" class="empty-state">No detector rows found.</td></tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-    </article>
-</section>
 {% endblock %}
 {% block scripts %}
 <script type="application/json" data-chart-for="signals-events">{{ data.charts.signal_events|tojson }}</script>
+<script type="application/json" data-chart-for="signals-models">{{ data.charts.models|tojson }}</script>
 <script type="application/json" data-chart-for="signals-detectors">{{ data.charts.detectors|tojson }}</script>
 <script type="application/json" data-chart-for="signals-latest-states">{{ data.charts.latest_states|tojson }}</script>
-<script type="application/json" data-chart-for="signals-models">{{ data.charts.models|tojson }}</script>
 {% endblock %}

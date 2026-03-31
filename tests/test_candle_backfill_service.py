@@ -35,7 +35,7 @@ class _FakePg:
 
     async def prune_old_candles(self, *, symbol: str, timeframe: str, cutoff_ms: int) -> int:
         self.calls.append((symbol, timeframe, cutoff_ms))
-        return {"H1": 2, "M15": 3, "M1": 5}[timeframe]
+        return 1
 
 
 @pytest.mark.asyncio
@@ -45,45 +45,77 @@ async def test_apply_retention_prunes_all_timeframes() -> None:
     pruned = await svc.apply_retention(pg, symbol="R_75", history_days=365)
     after = int(time.time() * 1000)
 
-    assert pruned == 10
-    assert [tf for _, tf, _ in pg.calls] == ["H1", "M15", "M1"]
+    assert pruned == len(svc.STORAGE_TIMEFRAMES)
+    assert [tf for _, tf, _ in pg.calls] == list(svc.STORAGE_TIMEFRAMES)
     assert all(sym == "R_75" for sym, _, _ in pg.calls)
 
     expected_floor = before - 365 * 24 * 3600 * 1000
     expected_ceiling = after - 365 * 24 * 3600 * 1000
-    for _, _, cutoff_ms in pg.calls:
-        assert expected_floor <= cutoff_ms <= expected_ceiling
+    for _, tf, cutoff_ms in pg.calls:
+        # Cutoff is aligned to timeframe boundaries, so allow one-bar slack.
+        alignment_slack_ms = svc.timeframe_seconds(tf) * 1000
+        assert (expected_floor - alignment_slack_ms) <= cutoff_ms <= expected_ceiling
 
 
 @pytest.mark.asyncio
 async def test_run_backfill_once_orchestrates_pipeline(monkeypatch) -> None:
-    async def _fake_seed(pg, *, symbol):
+    async def _fake_seed(pg, *, symbol, timeframes):
         assert symbol == "R_75"
+        assert timeframes == svc.STORAGE_TIMEFRAMES
         return 11
 
     async def _fake_delta(
         pg,
         *,
         symbol,
+        timeframes,
         history_days,
         batch_size,
         deriv_app_id,
         deriv_api_token,
     ):
         assert symbol == "R_75"
+        assert timeframes == svc.STORAGE_TIMEFRAMES
         assert history_days == 365
         assert batch_size == 5000
         assert deriv_app_id == "1089"
         assert deriv_api_token == "token"
         return 22
 
-    async def _fake_retention(pg, *, symbol, history_days):
+    async def _fake_boundary(
+        pg,
+        *,
+        symbol,
+        history_days,
+        timeframes,
+        deriv_app_id,
+        deriv_api_token,
+        batch_size,
+    ):
         assert symbol == "R_75"
         assert history_days == 365
+        assert timeframes == svc.STORAGE_TIMEFRAMES
+        assert deriv_app_id == "1089"
+        assert deriv_api_token == "token"
+        assert batch_size == 5000
+        return 44
+
+    async def _fake_find_gaps(pg, *, symbol, history_days, timeframes):
+        assert symbol == "R_75"
+        assert history_days == 365
+        assert timeframes == svc.STORAGE_TIMEFRAMES
+        return [], []
+
+    async def _fake_retention(pg, *, symbol, history_days, timeframes):
+        assert symbol == "R_75"
+        assert history_days == 365
+        assert timeframes == svc.STORAGE_TIMEFRAMES
         return 33
 
     monkeypatch.setattr(svc, "seed_from_csv", _fake_seed)
     monkeypatch.setattr(svc, "backfill_deriv_delta", _fake_delta)
+    monkeypatch.setattr(svc, "heal_history_boundaries", _fake_boundary)
+    monkeypatch.setattr(svc, "find_blocking_history_gaps", _fake_find_gaps)
     monkeypatch.setattr(svc, "apply_retention", _fake_retention)
 
     summary = await svc.run_backfill_once(
@@ -95,7 +127,13 @@ async def test_run_backfill_once_orchestrates_pipeline(monkeypatch) -> None:
         deriv_api_token="token",
         seed_csv=True,
     )
-    assert summary == {"seeded": 11, "delta": 22, "pruned": 33}
+    assert summary == {
+        "seeded": 11,
+        "delta": 22,
+        "boundary_healed": 44,
+        "healed": 0,
+        "pruned": 33,
+    }
 
 
 def test_find_runtime_gaps_aggregates_labels() -> None:

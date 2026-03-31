@@ -4,13 +4,17 @@ import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from secrets import compare_digest
 from typing import Any
+from urllib.parse import parse_qs, quote
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from redis.asyncio import Redis
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.sessions import SessionMiddleware
 
 from dashboard.config import DashboardSettings, get_settings
 from dashboard.db import create_pool
@@ -44,8 +48,8 @@ def _fmt_money(value: Any) -> str:
         return "-"
     try:
         numeric = float(value)
-    except (TypeError, ValueError):
-        return str(value)
+    except Exception:
+        return "-"
     return f"{numeric:,.2f}"
 
 
@@ -54,8 +58,8 @@ def _fmt_int(value: Any) -> str:
         return "0"
     try:
         numeric = int(value)
-    except (TypeError, ValueError):
-        return str(value)
+    except Exception:
+        return "0"
     return f"{numeric:,}"
 
 
@@ -64,8 +68,8 @@ def _fmt_pct(value: Any) -> str:
         return "-"
     try:
         numeric = float(value)
-    except (TypeError, ValueError):
-        return str(value)
+    except Exception:
+        return "-"
     return f"{numeric:.2f}%"
 
 
@@ -81,6 +85,15 @@ templates.env.filters["fmt_money"] = _fmt_money
 templates.env.filters["fmt_int"] = _fmt_int
 templates.env.filters["fmt_pct"] = _fmt_pct
 templates.env.filters["payload_excerpt"] = _payload_excerpt
+
+SESSION_KEY = "dashboard_admin"
+PUBLIC_PATH_PREFIXES = (
+    "/static",
+    "/health",
+    "/login",
+    "/logout",
+    "/unauthorized",
+)
 
 
 PAGE_META = {
@@ -131,6 +144,30 @@ async def lifespan(app: FastAPI):
         await app.state.pool.close()
 
 
+class AuthGateMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        settings = getattr(request.app.state, "settings", get_settings())
+        if not settings.require_auth:
+            return await call_next(request)
+
+        path = request.url.path
+        if path.startswith(PUBLIC_PATH_PREFIXES):
+            return await call_next(request)
+
+        had_session = SESSION_KEY in request.session
+        current_user = _current_user(request)
+        if current_user is not None:
+            return await call_next(request)
+
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "Authentication required"}, status_code=401)
+
+        next_path = _safe_next_path(path)
+        login_url = "/login"
+        session_expired = "&session_expired=1" if had_session else ""
+        return RedirectResponse(url=f"{login_url}?next={quote(next_path)}{session_expired}", status_code=307)
+
+
 app = FastAPI(
     title=get_settings().title,
     version="1.0.0",
@@ -138,7 +175,551 @@ app = FastAPI(
     docs_url="/api/docs",
     redoc_url="/api/redoc",
 )
+app.add_middleware(AuthGateMiddleware)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=get_settings().session_secret,
+    session_cookie="r75_dashboard_session",
+    same_site="lax",
+    https_only=get_settings().session_https_only,
+    max_age=max(get_settings().session_ttl_seconds, get_settings().remember_ttl_seconds),
+)
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+
+def _auth_is_available(settings: DashboardSettings) -> bool:
+    return bool(settings.admin_username and settings.admin_password)
+
+
+def _initials(value: str) -> str:
+    tokens = [token for token in value.replace("@", " ").replace(".", " ").replace("_", " ").split() if token]
+    if not tokens:
+        return "OP"
+    return "".join(token[0].upper() for token in tokens[:2])
+
+
+def _safe_next_path(value: str | None) -> str:
+    if not value:
+        return "/overview"
+    if not value.startswith("/") or value.startswith("//"):
+        return "/overview"
+    return value
+
+
+def _build_session_user(settings: DashboardSettings, username: str, remember: bool) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    ttl_seconds = settings.remember_ttl_seconds if remember else settings.session_ttl_seconds
+    email = username if "@" in username else settings.admin_username or f"{username}@local"
+    return {
+        "username": username,
+        "display_name": settings.admin_display_name,
+        "email": email,
+        "role": "admin",
+        "initials": _initials(settings.admin_display_name or username),
+        "remember": remember,
+        "session_start": now.isoformat(),
+        "expires_at": int(now.timestamp()) + ttl_seconds,
+    }
+
+
+def _current_user(request: Request) -> dict[str, Any] | None:
+    session_user = request.session.get(SESSION_KEY)
+    if not isinstance(session_user, dict):
+        return None
+    expires_at = session_user.get("expires_at")
+    if expires_at is not None:
+        try:
+            if int(expires_at) <= int(datetime.now(timezone.utc).timestamp()):
+                request.session.pop(SESSION_KEY, None)
+                return None
+        except (TypeError, ValueError):
+            request.session.pop(SESSION_KEY, None)
+            return None
+    return session_user
+
+
+def _credentials_match(settings: DashboardSettings, username: str, password: str) -> bool:
+    if not _auth_is_available(settings):
+        return False
+    return compare_digest(username.casefold(), settings.admin_username.casefold()) and compare_digest(
+        password,
+        settings.admin_password,
+    )
+
+
+def _login_context(
+    request: Request,
+    *,
+    error: dict[str, str] | None = None,
+    session_expired: bool = False,
+    require_2fa: bool = False,
+    prefill_username: str = "",
+    remember: bool = False,
+    next_path: str | None = None,
+) -> dict[str, Any]:
+    settings: DashboardSettings = request.app.state.settings
+    return {
+        "request": request,
+        "title": settings.title,
+        "inline_dashboard_css": INLINE_DASHBOARD_CSS,
+        "env": settings.env,
+        "error": error,
+        "session_expired": session_expired,
+        "require_2fa": require_2fa,
+        "prefill_username": prefill_username,
+        "remember": remember,
+        "next_path": _safe_next_path(next_path),
+    }
+
+
+def _coalesce(mapping: dict[str, Any] | None, *keys: str, default: Any = None) -> Any:
+    if not mapping:
+        return default
+    for key in keys:
+        value = mapping.get(key)
+        if value is not None:
+            return value
+    return default
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+    return {}
+
+
+def _normalize_direction(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    if not text:
+        return None
+    if text == "BUY":
+        return "LONG"
+    if text == "SELL":
+        return "SHORT"
+    return text
+
+
+def _extract_signal_direction(row: dict[str, Any]) -> str:
+    payload = _as_dict(row.get("payload"))
+    direction = _normalize_direction(
+        _coalesce(
+            row,
+            "direction",
+            default=(
+                payload.get("direction")
+                or payload.get("trade_direction")
+                or payload.get("side")
+            ),
+        )
+    )
+    if direction:
+        return direction
+    event_type = str(_coalesce(row, "latest_event_type", "event_type", default="")).strip().lower()
+    if event_type in {"candidate", "rejected", "screened_out"}:
+        return "Not applicable"
+    return "N/A"
+
+
+def _extract_signal_strength(row: dict[str, Any]) -> float | None:
+    payload = _as_dict(row.get("payload"))
+    raw = _coalesce(row, "signal_strength", default=payload.get("signal_strength"))
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _seconds_since(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return max(0, int((datetime.now(timezone.utc) - value.astimezone(timezone.utc)).total_seconds()))
+
+
+def _seconds_from_iso(value: Any) -> int | None:
+    return _seconds_since(value)
+
+
+def _normalize_overview_payload(data: dict[str, Any]) -> dict[str, Any]:
+    runtime = data.get("runtime") or {}
+    position_summary = data.get("position_summary") or {}
+    latest_signal = data.get("latest_signal") or {}
+    latest_detector = data.get("latest_detector") or {}
+    candle_readiness = data.get("candle_readiness") or []
+    signal_breakdown = data.get("signal_breakdown") or []
+    signal_state_mix = data.get("signal_state_mix") or []
+    summary = data.get("summary") or {}
+
+    total_signal_events = sum(int(row.get("total_events") or 0) for row in signal_breakdown)
+    confirmed = sum(int(row.get("total") or 0) for row in signal_state_mix if row.get("latest_event_type") == "confirmed")
+    rejected = sum(int(row.get("total") or 0) for row in signal_state_mix if row.get("latest_event_type") == "rejected")
+    total_refs = sum(int(row.get("total") or 0) for row in signal_state_mix)
+    freshest = summary.get("freshest_timeframe") or {}
+    stalest = summary.get("stalest_timeframe") or {}
+
+    warehouse = {
+        "total_rows": sum(int(row.get("row_count") or 0) for row in candle_readiness),
+        "frame_count": len(candle_readiness),
+        "freshest_frame": freshest.get("timeframe"),
+        "freshest_age_seconds": _seconds_from_iso(freshest.get("latest_open_time")),
+        "stalest_frame": stalest.get("timeframe"),
+        "stalest_age_seconds": _seconds_from_iso(stalest.get("latest_open_time")),
+        "unresolved_gaps": int(summary.get("unresolved_gaps") or 0),
+    }
+    is_live = str(runtime.get("mode") or "").lower() != "historical_replay"
+
+    latest_signal_direction = _extract_signal_direction(latest_signal) if latest_signal else "N/A"
+    latest_signal_strength = _extract_signal_strength(latest_signal) if latest_signal else None
+
+    return {
+        "summary": {
+            "is_live": is_live,
+            "headline": "Live monitoring active." if is_live else "Replay posture visible.",
+            "subline": "Runtime, signal, and warehouse posture are available from the current persistence snapshot.",
+            "net_pnl_24h": position_summary.get("total_pnl"),
+            "win_rate_24h": position_summary.get("win_rate"),
+        },
+        "latest_snapshot": runtime or None,
+        "signals": {
+            "total_24h": total_signal_events or total_refs,
+            "active_detectors": 1 if latest_detector else 0,
+            "model_count": len(signal_breakdown),
+            "confirm_rate": round((confirmed / total_refs) * 100, 2) if total_refs else 0.0,
+            "confirmed_24h": confirmed,
+            "rejected_24h": rejected,
+        },
+        "warehouse": warehouse,
+        "infra": {
+            "status": "healthy" if int(summary.get("unresolved_gaps") or 0) == 0 else "attention",
+        },
+        "active_models": [
+            {
+                "model_code": row.get("model_code"),
+                "timeframe": latest_signal.get("timeframe") or "-",
+                "mode": runtime.get("mode") or latest_signal.get("mode") or "live",
+            }
+            for row in signal_breakdown
+        ],
+        "recent_signals": [
+            {
+                "signal_time": latest_signal.get("latest_event_time"),
+                "model_code": latest_signal.get("model_code"),
+                "timeframe": latest_signal.get("timeframe") or "-",
+                "direction": latest_signal_direction,
+                "state": latest_signal.get("latest_event_type"),
+                "signal_strength": latest_signal_strength,
+            }
+        ]
+        if latest_signal
+        else [],
+        "open_trades": [],
+        "charts": data.get("charts") or {},
+    }
+
+
+def _normalize_startup_payload(data: dict[str, Any]) -> dict[str, Any]:
+    handoff = data.get("handoff") or []
+    gaps = data.get("gaps") or []
+    required_ready = int(_coalesce(data.get("summary"), "required_ready", default=0) or 0)
+    required_total = int(_coalesce(data.get("summary"), "required_total", default=0) or 0)
+    storage_ready = int(_coalesce(data.get("summary"), "storage_ready", default=0) or 0)
+    storage_total = int(_coalesce(data.get("summary"), "storage_total", default=0) or 0)
+    tolerated_gaps = int(_coalesce(data.get("summary"), "tolerated_gaps", default=0) or 0)
+    unresolved_gaps = int(_coalesce(data.get("summary"), "unresolved_gaps", default=0) or 0)
+    total_audits = len(gaps)
+    total_frames = len(handoff)
+
+    gap_audits = [
+        {
+            "detected_at": _coalesce(row, "updated_at", "detected_at"),
+            "timeframe": row.get("timeframe"),
+            "gap_start": _coalesce(row, "gap_start", "gap_start_time"),
+            "gap_end": _coalesce(row, "gap_end", "gap_end_time"),
+            "gap_bars": _coalesce(row, "gap_bars", "missing_bars"),
+            "status": (
+                "unresolved"
+                if row.get("gap_status") == "unresolved_data_gap"
+                else "tolerated"
+                if row.get("gap_status") == "tolerated_broker_gap"
+                else row.get("status") or "resolved"
+            ),
+            "resolution_method": row.get("resolution_method"),
+        }
+        for row in gaps
+    ]
+
+    startup_events = [
+        {
+            "event_time": row.get("updated_at"),
+            "event_type": row.get("replay_status") or "handoff_check",
+            "timeframe": row.get("timeframe"),
+            "detail": (
+                f"lag={int(row['live_lag_seconds'])}s"
+                if row.get("live_lag_seconds") is not None
+                else "lag=n/a"
+            ),
+            "mode": row.get("mode") or "live",
+        }
+        for row in handoff
+    ]
+
+    return {
+        "summary": {
+            "all_ready": required_total == 0 or (required_ready == required_total and unresolved_gaps == 0),
+            "frames_ready": required_ready + storage_ready,
+            "resolved_gaps": max(total_audits - tolerated_gaps - unresolved_gaps, 0),
+            "tolerated_gaps": tolerated_gaps,
+            "total_audits": total_audits,
+            "total_frames": total_frames,
+            "unresolved_gaps": unresolved_gaps,
+        },
+        "latest_gap": gap_audits[0] if gap_audits else None,
+        "frame_readiness": [{"timeframe": row.get("timeframe"), "is_ready": bool(row.get("handoff_ready"))} for row in handoff],
+        "gap_audits": gap_audits,
+        "startup_events": startup_events,
+        "charts": data.get("charts") or {},
+    }
+
+
+def _normalize_warehouse_payload(data: dict[str, Any]) -> dict[str, Any]:
+    readiness = data.get("readiness") or []
+    summary = data.get("summary") or {}
+    frame_stats = [
+        {
+            **row,
+            "age_seconds": _coalesce(row, "latest_age_seconds", "age_seconds", default=0),
+        }
+        for row in readiness
+    ]
+    freshest = summary.get("freshest_timeframe") or {}
+    stalest = summary.get("stalest_timeframe") or {}
+    return {
+        "summary": {
+            "all_fresh": int(summary.get("unresolved_gaps") or 0) == 0,
+            "total_rows": int(summary.get("total_rows") or 0),
+            "storage_frames": int(summary.get("storage_frames") or len(frame_stats)),
+            "freshest_timeframe": freshest,
+            "stalest_timeframe": stalest,
+        },
+        "frame_stats": frame_stats,
+        "ingestion_events": [],
+        "charts": {
+            "rows": _coalesce(data.get("charts"), "coverage", default={"type": "bar", "data": {"labels": [], "datasets": []}}),
+            "age": _coalesce(data.get("charts"), "freshness", default={"type": "line", "data": {"labels": [], "datasets": []}}),
+        },
+    }
+
+
+def _normalize_signals_payload(data: dict[str, Any]) -> dict[str, Any]:
+    signals = data.get("signals") or []
+    detectors = data.get("detectors") or []
+    latest_signal = data.get("latest_signal") or {}
+
+    model_rollup: dict[tuple[str, str], dict[str, Any]] = {}
+    candidates = confirmed = rejected = screened_out = 0
+    for row in signals:
+        model_code = row.get("model_code") or "unknown"
+        timeframe = row.get("timeframe") or "-"
+        key = (model_code, timeframe)
+        event_type = row.get("latest_event_type") or row.get("state")
+        bucket = model_rollup.setdefault(
+            key,
+            {
+                "model_code": model_code,
+                "timeframe": timeframe,
+                "total_refs": 0,
+                "confirmed": 0,
+                "rejected": 0,
+                "avg_strength_values": [],
+            },
+        )
+        bucket["total_refs"] += 1
+        if event_type == "candidate":
+            candidates += 1
+        elif event_type == "confirmed":
+            confirmed += 1
+            bucket["confirmed"] += 1
+        elif event_type == "rejected":
+            rejected += 1
+            bucket["rejected"] += 1
+        elif event_type == "screened_out":
+            screened_out += 1
+        strength = row.get("signal_strength")
+        if strength is not None:
+            bucket["avg_strength_values"].append(float(strength))
+
+    model_stats = []
+    for bucket in model_rollup.values():
+        total_refs = bucket["total_refs"]
+        strengths = bucket.pop("avg_strength_values")
+        bucket["confirm_rate"] = round((bucket["confirmed"] / total_refs) * 100, 2) if total_refs else 0.0
+        bucket["avg_strength"] = round(sum(strengths) / len(strengths), 2) if strengths else None
+        model_stats.append(bucket)
+
+    signal_log = [
+        {
+            "signal_time": row.get("latest_event_time"),
+            "model_code": row.get("model_code") or "unknown",
+            "timeframe": row.get("timeframe") or "-",
+            "direction": _extract_signal_direction(row),
+            "state": row.get("latest_event_type"),
+            "signal_strength": _extract_signal_strength(row),
+            "mode": row.get("mode") or "live",
+            "signal_ref": row.get("signal_ref") or "-",
+        }
+        for row in signals
+    ]
+    total_refs = len(signals)
+    return {
+        "summary": {
+            "pipeline_healthy": total_refs > 0 or len(detectors) > 0,
+            "active_detectors": len(detectors),
+            "total_refs": total_refs,
+            "candidates": candidates,
+            "confirmed": confirmed,
+            "rejected": rejected,
+            "screened_out": screened_out,
+            "passed_to_confirm": confirmed + rejected,
+            "confirm_rate": round((confirmed / total_refs) * 100, 2) if total_refs else 0.0,
+            "model_count": len(model_stats),
+        },
+        "latest_signal": {
+            "signal_time": latest_signal.get("latest_event_time"),
+            "signal_ref": latest_signal.get("signal_ref") or "-",
+            "model_code": latest_signal.get("model_code") or "unknown",
+            "timeframe": latest_signal.get("timeframe") or "-",
+            "direction": _extract_signal_direction(latest_signal),
+            "state": latest_signal.get("latest_event_type"),
+            "signal_strength": _extract_signal_strength(latest_signal),
+            "mode": latest_signal.get("mode") or "live",
+        }
+        if latest_signal
+        else None,
+        "model_stats": model_stats,
+        "signal_log": signal_log,
+        "charts": data.get("charts") or {},
+    }
+
+
+def _normalize_trades_payload(data: dict[str, Any]) -> dict[str, Any]:
+    summary = dict(data.get("summary") or {})
+    positions = data.get("positions") or []
+    latest_snapshot = data.get("latest_snapshot") or None
+    open_positions = []
+    recent_closed = []
+    wins: list[float] = []
+    losses: list[float] = []
+    hold_minutes: list[float] = []
+
+    for row in positions:
+        metadata = _as_dict(row.get("metadata"))
+        pnl = row.get("pnl_cash")
+        if pnl is not None:
+            pnl = float(pnl)
+            if pnl > 0:
+                wins.append(pnl)
+            elif pnl < 0:
+                losses.append(pnl)
+        entry_time = row.get("entry_time")
+        exit_time = row.get("exit_time")
+        if entry_time and exit_time:
+            try:
+                start = datetime.fromisoformat(str(entry_time).replace("Z", "+00:00"))
+                end = datetime.fromisoformat(str(exit_time).replace("Z", "+00:00"))
+                hold_minutes.append(max((end - start).total_seconds() / 60, 0))
+            except ValueError:
+                pass
+
+        direction = _normalize_direction(
+            _coalesce(
+                row,
+                "direction",
+                default=(
+                    metadata.get("direction")
+                    or metadata.get("side")
+                    or metadata.get("trade_direction")
+                ),
+            )
+        ) or "N/A"
+
+        normalized = {
+            "open_time": entry_time,
+            "close_time": exit_time,
+            "model_code": row.get("model_code") or "unknown",
+            "timeframe": row.get("timeframe") or metadata.get("timeframe") or "-",
+            "direction": direction,
+            "entry_price": row.get("entry_price"),
+            "stake_amount": _coalesce(row, "stake_amount", default=metadata.get("stake_amount")),
+            "unrealised_pnl": row.get("pnl_cash"),
+            "pnl_cash": row.get("pnl_cash"),
+            "result": "win" if (row.get("pnl_cash") or 0) > 0 else "loss" if (row.get("pnl_cash") or 0) < 0 else "flat",
+        }
+        if row.get("status") == "ACTIVE":
+            open_positions.append(normalized)
+        else:
+            recent_closed.append(normalized)
+
+    summary.setdefault("avg_win", round(sum(wins) / len(wins), 2) if wins else None)
+    summary.setdefault("avg_loss", round(sum(losses) / len(losses), 2) if losses else None)
+    summary.setdefault("avg_hold_minutes", round(sum(hold_minutes) / len(hold_minutes), 2) if hold_minutes else None)
+    return {
+        "summary": summary,
+        "latest_snapshot": latest_snapshot,
+        "open_positions": open_positions,
+        "recent_closed": recent_closed[:20],
+        "charts": data.get("charts") or {},
+    }
+
+
+def _normalize_activity_payload(data: dict[str, Any]) -> dict[str, Any]:
+    daily_summary = []
+    for row in data.get("daily_summary") or []:
+        daily_summary.append(
+            {
+                **row,
+                "confirmed_signals": row.get("confirmed"),
+                "rejected_signals": row.get("rejected"),
+                "wins": row.get("wins"),
+                "losses": row.get("losses"),
+            }
+        )
+    timeline = []
+    for row in data.get("timeline") or []:
+        direction = row.get("direction")
+        if not direction:
+            direction = "Not applicable" if row.get("source_kind") == "signal" else "N/A"
+        timeline.append(
+            {
+                **row,
+                "timeframe": row.get("timeframe") or ("Not applicable" if row.get("source_kind") == "signal" else "N/A"),
+                "direction": direction,
+                "detail": row.get("detail") or _payload_excerpt(row.get("payload")),
+            }
+        )
+    latest_activity = data.get("latest_activity") or (timeline[0] if timeline else None)
+    return {
+        "summary": data.get("summary") or {},
+        "latest_activity": latest_activity,
+        "timeline": timeline,
+        "daily_summary": daily_summary,
+        "charts": data.get("charts") or {},
+    }
 
 
 def _base_context(request: Request, page: str) -> dict[str, Any]:
@@ -153,6 +734,8 @@ def _base_context(request: Request, page: str) -> dict[str, Any]:
         "refresh_seconds": settings.refresh_seconds,
         "strategy_code": settings.strategy_code,
         "symbol": settings.symbol,
+        "env": settings.env,
+        "current_user": _current_user(request),
         "utc_now": datetime.now(timezone.utc),
         "inline_dashboard_css": INLINE_DASHBOARD_CSS,
     }
@@ -174,7 +757,7 @@ async def root() -> RedirectResponse:
     return RedirectResponse(url="/overview", status_code=307)
 
 
-@app.get("/health")
+@app.get("/health", name="health")
 async def health(request: Request) -> JSONResponse:
     queries: DashboardQueryService = request.app.state.queries
     payload = await queries.fetch_health()
@@ -182,61 +765,149 @@ async def health(request: Request) -> JSONResponse:
     return JSONResponse(payload)
 
 
-@app.get("/overview", response_class=HTMLResponse)
+@app.get("/login", response_class=HTMLResponse, name="login")
+async def login(request: Request) -> Response:
+    settings: DashboardSettings = request.app.state.settings
+    if _current_user(request) is not None:
+        return RedirectResponse(url=_safe_next_path(request.query_params.get("next")), status_code=303)
+    context = _login_context(
+        request,
+        session_expired=request.query_params.get("session_expired") == "1",
+        next_path=request.query_params.get("next"),
+    )
+    if not _auth_is_available(settings):
+        context["error"] = {
+            "title": "Authentication not configured",
+            "message": "Set DASHBOARD_ADMIN_USERNAME and DASHBOARD_ADMIN_PASSWORD before enabling protected access.",
+        }
+    return templates.TemplateResponse("login.html", context)
+
+
+@app.post("/login", response_class=HTMLResponse, name="login_post")
+async def login_post(request: Request) -> Response:
+    settings: DashboardSettings = request.app.state.settings
+    raw_form = parse_qs((await request.body()).decode("utf-8"), keep_blank_values=True)
+    username = raw_form.get("username", [""])[0].strip()
+    password = raw_form.get("password", [""])[0]
+    remember = "remember" in raw_form
+    next_path = _safe_next_path(raw_form.get("next", [""])[0] or request.query_params.get("next", ""))
+
+    if _credentials_match(settings, username, password):
+        request.session.clear()
+        request.session[SESSION_KEY] = _build_session_user(settings, username, remember)
+        return RedirectResponse(url=next_path, status_code=303)
+
+    context = _login_context(
+        request,
+        error={
+            "title": "Access denied",
+            "message": "The username or password you entered is incorrect. Please try again.",
+        },
+        prefill_username=username,
+        remember=remember,
+        next_path=next_path,
+    )
+    if not _auth_is_available(settings):
+        context["error"] = {
+            "title": "Authentication not configured",
+            "message": "Set DASHBOARD_ADMIN_USERNAME and DASHBOARD_ADMIN_PASSWORD before enabling protected access.",
+        }
+    return templates.TemplateResponse("login.html", context, status_code=401)
+
+
+@app.post("/login/2fa", response_class=HTMLResponse, name="login_2fa")
+async def login_2fa(request: Request) -> HTMLResponse:
+    context = _login_context(
+        request,
+        error={
+            "title": "Two-factor verification is not enabled",
+            "message": "This dashboard currently uses single-factor admin login only.",
+        },
+        require_2fa=False,
+        next_path=request.query_params.get("next"),
+    )
+    return templates.TemplateResponse("login.html", context, status_code=400)
+
+
+@app.get("/forgot-password", include_in_schema=False, name="forgot_password")
+async def forgot_password() -> RedirectResponse:
+    return RedirectResponse(url="/login", status_code=303)
+
+
+@app.get("/logout", include_in_schema=False, name="logout")
+async def logout(request: Request) -> RedirectResponse:
+    request.session.clear()
+    target = "/login" if request.app.state.settings.require_auth else "/overview"
+    return RedirectResponse(url=target, status_code=303)
+
+
+@app.get("/unauthorized", response_class=HTMLResponse, name="unauthorized")
+async def unauthorized_page(request: Request) -> HTMLResponse:
+    context = {
+        "request": request,
+        "inline_dashboard_css": INLINE_DASHBOARD_CSS,
+        "utc_now": datetime.now(timezone.utc),
+        "state": request.query_params.get("state", "denied"),
+        "maintenance_eta": request.query_params.get("eta"),
+    }
+    return templates.TemplateResponse("unauthorized.html", context)
+
+
+@app.get("/overview", response_class=HTMLResponse, name="overview")
 async def overview_page(request: Request) -> HTMLResponse:
     queries: DashboardQueryService = request.app.state.queries
-    data = await queries.fetch_overview()
+    data = _normalize_overview_payload(await queries.fetch_overview())
     context = _base_context(request, "overview")
     context["data"] = data
     return templates.TemplateResponse("overview.html", context)
 
 
-@app.get("/startup", response_class=HTMLResponse)
+@app.get("/startup", response_class=HTMLResponse, name="startup")
 async def startup_page(request: Request) -> HTMLResponse:
     queries: DashboardQueryService = request.app.state.queries
-    data = await queries.fetch_startup()
+    data = _normalize_startup_payload(await queries.fetch_startup())
     context = _base_context(request, "startup")
     context["data"] = data
     return templates.TemplateResponse("startup.html", context)
 
 
-@app.get("/warehouse", response_class=HTMLResponse)
+@app.get("/warehouse", response_class=HTMLResponse, name="warehouse")
 async def warehouse_page(request: Request) -> HTMLResponse:
     queries: DashboardQueryService = request.app.state.queries
-    data = await queries.fetch_warehouse()
+    data = _normalize_warehouse_payload(await queries.fetch_warehouse())
     context = _base_context(request, "warehouse")
     context["data"] = data
     return templates.TemplateResponse("warehouse.html", context)
 
 
-@app.get("/signals", response_class=HTMLResponse)
+@app.get("/signals", response_class=HTMLResponse, name="signals")
 async def signals_page(request: Request) -> HTMLResponse:
     queries: DashboardQueryService = request.app.state.queries
-    data = await queries.fetch_signals()
+    data = _normalize_signals_payload(await queries.fetch_signals())
     context = _base_context(request, "signals")
     context["data"] = data
     return templates.TemplateResponse("signals.html", context)
 
 
-@app.get("/trades", response_class=HTMLResponse)
+@app.get("/trades", response_class=HTMLResponse, name="trades")
 async def trades_page(request: Request) -> HTMLResponse:
     queries: DashboardQueryService = request.app.state.queries
-    data = await queries.fetch_trades()
+    data = _normalize_trades_payload(await queries.fetch_trades())
     context = _base_context(request, "trades")
     context["data"] = data
     return templates.TemplateResponse("trades.html", context)
 
 
-@app.get("/activity", response_class=HTMLResponse)
+@app.get("/activity", response_class=HTMLResponse, name="activity")
 async def activity_page(request: Request) -> HTMLResponse:
     queries: DashboardQueryService = request.app.state.queries
-    data = await queries.fetch_activity()
+    data = _normalize_activity_payload(await queries.fetch_activity())
     context = _base_context(request, "activity")
     context["data"] = data
     return templates.TemplateResponse("activity.html", context)
 
 
-@app.get("/infra", response_class=HTMLResponse)
+@app.get("/infra", response_class=HTMLResponse, name="infra")
 async def infra_page(request: Request) -> HTMLResponse:
     queries: DashboardQueryService = request.app.state.queries
     persistence = await queries.fetch_persistence()

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>
+        {% if state == 'expired' %}Session Expired
+        {% elif state == 'forbidden' %}Access Forbidden
+        {% elif state == 'locked' %}System Locked
+        {% else %}Unauthorized Access
+        {% endif %}
+        — R75 Control Room
+    </title>
+    <link rel="stylesheet" href="{{ url_for('static', path='dashboard.css') }}">
+    {% if inline_dashboard_css %}
+    <style>{{ inline_dashboard_css | safe }}</style>
+    {% endif %}
+</head>
+<body>
+
+<div class="unauth-page">
+    <div class="unauth-card {{ state|default('denied') }}">
+
+        {% if state == 'expired' %}
+        <!-- ── Session expired ────────────────────── -->
+        <div class="unauth-icon-wrap expired">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <circle cx="8" cy="8" r="6.5"/>
+                <path d="M8 5v3l2 2"/>
+            </svg>
+        </div>
+        <div class="unauth-code expired">ERR · SESSION_TIMEOUT</div>
+        <h2>Your session has expired</h2>
+        <p>For your security, sessions are automatically terminated after a period of inactivity. Your work has not been lost — please sign in again to continue monitoring.</p>
+        <div class="unauth-actions">
+            <a class="unauth-primary-btn" href="{{ url_for('login') }}">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="2" y="7" width="12" height="8" rx="1.5"/>
+                    <path d="M5 7V5a3 3 0 016 0v2"/>
+                </svg>
+                Sign in again
+            </a>
+            <a class="unauth-secondary-link" href="{{ url_for('overview') if request else '#' }}">← Try returning to overview</a>
+        </div>
+
+        {% elif state == 'forbidden' %}
+        <!-- ── Insufficient permissions ───────────── -->
+        <div class="unauth-icon-wrap denied">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <circle cx="8" cy="8" r="6.5"/>
+                <path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/>
+            </svg>
+        </div>
+        <div class="unauth-code denied">ERR · 403 FORBIDDEN</div>
+        <h2>You don't have access to this area</h2>
+        <p>Your account does not have the permissions required for this section of the control room. If you believe this is a mistake, contact your administrator.</p>
+        <div class="unauth-actions">
+            <a class="unauth-primary-btn" href="{{ url_for('overview') if request else '#' }}">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"/>
+                    <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"/>
+                    <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"/>
+                    <rect x="9" y="9" width="5.5" height="5.5" rx="1.2"/>
+                </svg>
+                Back to overview
+            </a>
+            <a class="unauth-secondary-link" href="{{ url_for('login') }}">Sign in with a different account</a>
+        </div>
+
+        {% elif state == 'locked' %}
+        <!-- ── Maintenance lock ────────────────────── -->
+        <div class="unauth-icon-wrap locked">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="1.5" y="7" width="13" height="8" rx="1.5"/>
+                <path d="M5 7V5a3 3 0 016 0v2"/>
+                <circle cx="8" cy="11.5" r="1" fill="currentColor"/>
+            </svg>
+        </div>
+        <div class="unauth-code locked">SYSTEM · MAINTENANCE_MODE</div>
+        <h2>Control room temporarily restricted</h2>
+        <p>The dashboard is currently in maintenance mode. This is a planned operation. The system will return to normal access shortly. Live trading operations are unaffected.</p>
+        <div class="unauth-actions">
+            <button class="unauth-primary-btn" onclick="window.location.reload()">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <path d="M13.5 8a5.5 5.5 0 11-1.5-3.8"/>
+                    <path d="M13.5 2v3.5H10"/>
+                </svg>
+                Check again
+            </button>
+            <span class="unauth-secondary-link" style="cursor:default">Estimated return: {{ maintenance_eta|default('unknown') }}</span>
+        </div>
+
+        {% else %}
+        <!-- ── Default: unauthorized ──────────────── -->
+        <div class="unauth-icon-wrap denied">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="2" y="7" width="12" height="8" rx="1.5"/>
+                <path d="M5 7V5a3 3 0 016 0v2"/>
+                <circle cx="8" cy="11" r="1" fill="currentColor"/>
+            </svg>
+        </div>
+        <div class="unauth-code denied">ERR · 401 UNAUTHORIZED</div>
+        <h2>Authentication required</h2>
+        <p>This area is restricted to authorized operators only. Please sign in with your administrator credentials to access the R75 Control Room.</p>
+        <div class="unauth-actions">
+            <a class="unauth-primary-btn" href="{{ url_for('login') }}">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="2" y="7" width="12" height="8" rx="1.5"/>
+                    <path d="M5 7V5a3 3 0 016 0v2"/>
+                </svg>
+                Sign in to continue
+            </a>
+            <a class="unauth-secondary-link" href="/">Return to home</a>
+        </div>
+        {% endif %}
+
+        <div class="unauth-meta">
+            R75 Control Room &bull; {{ utc_now|fmt_dt if utc_now is defined else '' }} UTC
+            &bull; {{ request.client.host if request and request.client else 'unknown' }}
+            &bull; Unauthorized access attempts are logged
+        </div>
+    </div>
+</div>
+
+</body>
+</html>

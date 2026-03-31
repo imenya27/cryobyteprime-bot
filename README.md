@@ -429,6 +429,21 @@ At minimum for live validation:
 - `POSTGRES_URL` database bootstrap is supported if the target database does not exist.
 - WSL/local PostgreSQL commonly runs on port `5433` in this project setup.
 
+### Runtime Profiles
+
+To switch between full local validation and a slim Railway footprint without
+rewriting secrets, apply a profile to `.env`:
+
+```bash
+python3 scripts/apply_env_profile.py --profile local_full
+python3 scripts/apply_env_profile.py --profile railway_slim
+```
+
+Available profile files:
+
+- `config/profiles/local_full.env`
+- `config/profiles/railway_slim.env`
+
 ## Backtest Data Requirements
 
 Backtest uses CSV data from `data/`.

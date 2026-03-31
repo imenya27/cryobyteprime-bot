@@ -19,6 +19,28 @@ class DashboardSettings:
     refresh_seconds: int = int(os.getenv("DASHBOARD_REFRESH_SECONDS", "30"))
     postgres_dsn: str = os.getenv("POSTGRES_URL", "")
     redis_url: str = os.getenv("REDIS_URL", "")
+    env: str = os.getenv("DASHBOARD_ENV", "live").strip().lower() or "live"
+    require_auth: bool = os.getenv("DASHBOARD_REQUIRE_AUTH", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    admin_username: str = os.getenv("DASHBOARD_ADMIN_USERNAME", "").strip()
+    admin_password: str = os.getenv("DASHBOARD_ADMIN_PASSWORD", "")
+    admin_display_name: str = os.getenv("DASHBOARD_ADMIN_DISPLAY_NAME", "Administrator").strip() or "Administrator"
+    session_secret: str = os.getenv(
+        "DASHBOARD_SESSION_SECRET",
+        "change-me-dashboard-session-secret",
+    )
+    session_ttl_seconds: int = int(os.getenv("DASHBOARD_SESSION_TTL_SECONDS", "43200"))
+    remember_ttl_seconds: int = int(os.getenv("DASHBOARD_REMEMBER_TTL_SECONDS", "2592000"))
+    session_https_only: bool = os.getenv("DASHBOARD_SESSION_HTTPS_ONLY", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 @lru_cache(maxsize=1)

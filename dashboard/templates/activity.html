@@ -1,15 +1,14 @@
-{% extends "base.html" %}
+﻿{% extends "base.html" %}
 {% block content %}
+
 <section class="hero-grid activity-hero-grid">
     <article class="hero-card large">
         <div class="card-head">
             <span class="eyebrow">Recent activity window</span>
             <span class="status-pill info">last 48 hours</span>
         </div>
-        <h2>Signals and trades are merged here into one recent operations surface so we can review what actually happened, in order, without leaving the dashboard.</h2>
-        <p class="lede">
-            This module keeps replay and live modes visible while still giving you a compact story: what was proposed, what was rejected, what opened, what closed, and what the last few days added or removed in PnL.
-        </p>
+        <h2>Signals and trades merged into one recent operations surface: proposed, rejected, opened, closed.</h2>
+        <p class="lede">Replay and live modes remain visible, giving you a compact story with daily summaries so recent behavior is readable at a glance.</p>
         <div class="hero-stat-row">
             <div class="hero-stat">
                 <span>Signal refs</span>
@@ -29,6 +28,7 @@
             </div>
         </div>
     </article>
+
     <article class="hero-card accent">
         <div class="card-head"><span class="eyebrow">Latest activity</span></div>
         {% if data.latest_activity %}
@@ -37,13 +37,14 @@
         <div class="micro-meta">
             <span>{{ data.latest_activity.activity_time|fmt_dt }}</span>
             <span>{{ data.latest_activity.reference_id }}</span>
-            <span>{{ data.latest_activity.timeframe or 'n/a timeframe' }}</span>
+            <span>{{ data.latest_activity.timeframe or 'n/a' }}</span>
         </div>
         {% else %}
         <h3>No recent activity</h3>
         <p>The 48-hour activity window is empty right now.</p>
         {% endif %}
     </article>
+
     <article class="hero-card secondary">
         <div class="card-head"><span class="eyebrow">Mode posture</span></div>
         <div class="stack-list">
@@ -118,21 +119,11 @@
 
 <section class="panel-grid panel-grid-2">
     <article class="panel-card">
-        <div class="card-head"><span class="eyebrow">Recent daily summary</span></div>
+        <div class="card-head"><span class="eyebrow">Daily summary</span></div>
         <div class="table-wrap tall">
             <table>
                 <thead>
-                    <tr>
-                        <th>Date</th>
-                        <th>Signal refs</th>
-                        <th>Confirmed</th>
-                        <th>Rejected</th>
-                        <th>Opens</th>
-                        <th>Closes</th>
-                        <th>Wins</th>
-                        <th>Losses</th>
-                        <th>Net PnL</th>
-                    </tr>
+                    <tr><th>Date</th><th>Refs</th><th>Confirmed</th><th>Rejected</th><th>Opens</th><th>Closes</th><th>Wins</th><th>Losses</th><th>Net PnL</th></tr>
                 </thead>
                 <tbody>
                     {% for row in data.daily_summary %}
@@ -147,40 +138,33 @@
                         <td>{{ row.losses|fmt_int }}</td>
                         <td>{{ row.net_pnl|fmt_money }}</td>
                     </tr>
+                    {% else %}
+                    <tr><td colspan="9" class="empty-state">No daily summary rows found.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
     </article>
+
     <article class="panel-card">
         <div class="card-head"><span class="eyebrow">Activity timeline</span></div>
+        <p class="table-note">Signal-only records may not carry trade direction, so they appear as <strong>Not applicable</strong>.</p>
         <div class="table-wrap tall">
             <table>
                 <thead>
-                    <tr>
-                        <th>Time</th>
-                        <th>Kind</th>
-                        <th>Type</th>
-                        <th>Model</th>
-                        <th>TF</th>
-                        <th>Mode</th>
-                        <th>Reference</th>
-                        <th>Direction</th>
-                        <th>Detail</th>
-                        <th>PnL</th>
-                    </tr>
+                    <tr><th>Time</th><th>Kind</th><th>Type</th><th>Model</th><th>TF</th><th>Mode</th><th>Reference</th><th>Dir</th><th>Detail</th><th>PnL</th></tr>
                 </thead>
                 <tbody>
                     {% for row in data.timeline %}
                     <tr>
                         <td>{{ row.activity_time|fmt_dt }}</td>
-                        <td><span class="status-pill {{ 'info' if row.source_kind == 'signal' else 'ok' }}">{{ row.source_kind }}</span></td>
+                        <td><span class="status-pill {{ 'violet' if row.source_kind == 'signal' else 'ok' }}">{{ row.source_kind }}</span></td>
                         <td>{{ row.activity_type }}</td>
                         <td>{{ row.model_code or '-' }}</td>
-                        <td>{{ row.timeframe or '-' }}</td>
+                        <td>{{ row.timeframe }}</td>
                         <td><span class="status-pill {{ 'warn' if row.mode == 'historical_replay' else 'ok' }}">{{ row.mode }}</span></td>
                         <td>{{ row.reference_id }}</td>
-                        <td>{{ row.direction or '-' }}</td>
+                        <td>{{ row.direction }}</td>
                         <td>{{ row.detail or '-' }}</td>
                         <td>{{ row.pnl_cash|fmt_money if row.pnl_cash is not none else '-' }}</td>
                     </tr>
@@ -192,6 +176,7 @@
         </div>
     </article>
 </section>
+
 {% endblock %}
 {% block scripts %}
 <script type="application/json" data-chart-for="activity-hourly">{{ data.charts.hourly|tojson }}</script>

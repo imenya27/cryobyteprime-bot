@@ -1,159 +1,142 @@
 {% extends "base.html" %}
 {% block content %}
+
 <section class="hero-grid trades-hero-grid">
     <article class="hero-card large">
         <div class="card-head">
-            <span class="eyebrow">Trade posture</span>
-            <span class="status-pill {{ 'ok' if data.summary.active_positions == 0 else 'info' }}">{{ data.summary.active_positions|fmt_int if data.summary else '0' }} active</span>
+            <span class="eyebrow">Trade performance</span>
+            <span class="status-pill {{ 'ok' if data.summary.active_positions > 0 else 'muted' }}">
+                {{ data.summary.active_positions|fmt_int }} active
+            </span>
         </div>
-        <h2>Trade history is persisted as a replay-and-live lifecycle so we can audit every state transition.</h2>
-        <p class="lede">
-            This view is where we read model performance, lifecycle behavior, and cash outcomes without mixing raw broker truth with replay semantics.
-        </p>
+        <h2>{{ data.summary.winning_positions|fmt_int if data.summary else '0' }} wins &middot; {{ data.summary.losing_positions|fmt_int if data.summary else '0' }} losses &middot; {{ data.summary.flat_positions|fmt_int if data.summary else '0' }} flat settlements recorded.</h2>
+        <p class="lede">Total PnL: {{ data.summary.total_pnl|fmt_money if data.summary else '—' }}. Best: {{ data.summary.best_pnl|fmt_money if data.summary else '—' }}. Worst: {{ data.summary.worst_pnl|fmt_money if data.summary else '—' }} across the warehoused position set.</p>
         <div class="hero-stat-row">
             <div class="hero-stat">
-                <span>Total positions</span>
-                <strong>{{ data.summary.total_positions|fmt_int if data.summary else '0' }}</strong>
-            </div>
-            <div class="hero-stat">
-                <span>Settled</span>
-                <strong>{{ data.summary.settled_positions|fmt_int if data.summary else '0' }}</strong>
+                <span>Total PnL</span>
+                <strong>{{ data.summary.total_pnl|fmt_money if data.summary else '—' }}</strong>
             </div>
             <div class="hero-stat">
                 <span>Win rate</span>
-                <strong>{{ data.summary.win_rate|fmt_pct if data.summary else '-' }}</strong>
+                <strong>{{ data.summary.win_rate|fmt_pct if data.summary else '—' }}</strong>
             </div>
             <div class="hero-stat">
-                <span>Avg settled PnL</span>
-                <strong>{{ data.summary.avg_settled_pnl|fmt_money if data.summary else '-' }}</strong>
+                <span>Avg win</span>
+                <strong>{{ data.summary.avg_win|fmt_money if data.summary else '—' }}</strong>
+            </div>
+            <div class="hero-stat">
+                <span>Avg loss</span>
+                <strong>{{ data.summary.avg_loss|fmt_money if data.summary else '—' }}</strong>
             </div>
         </div>
     </article>
+
     <article class="hero-card accent">
-        <div class="card-head"><span class="eyebrow">Performance extremes</span></div>
-        <h3>Best {{ data.summary.best_pnl|fmt_money if data.summary else '-' }}</h3>
-        <p>Worst {{ data.summary.worst_pnl|fmt_money if data.summary else '-' }} across the currently warehoused position set.</p>
+        <div class="card-head"><span class="eyebrow">Best &amp; worst</span></div>
+        <h3>Best: {{ data.summary.best_pnl|fmt_money if data.summary else '—' }}</h3>
+        <p>Worst: {{ data.summary.worst_pnl|fmt_money if data.summary else '—' }} across the currently warehoused position set.</p>
     </article>
+
     <article class="hero-card secondary">
-        <div class="card-head"><span class="eyebrow">Outcome mix</span></div>
-        <h3>{{ data.summary.winning_positions|fmt_int if data.summary else '0' }} wins / {{ data.summary.losing_positions|fmt_int if data.summary else '0' }} losses</h3>
-        <p>{{ data.summary.flat_positions|fmt_int if data.summary else '0' }} flat settlements currently recorded.</p>
+        <div class="card-head"><span class="eyebrow">Active positions</span></div>
+        <h3>{{ data.summary.active_positions|fmt_int if data.summary else '0' }} open</h3>
+        <p>Balance {{ data.latest_snapshot.balance|fmt_money if data.latest_snapshot else '—' }} &middot; open trades {{ data.latest_snapshot.open_trades_count|fmt_int if data.latest_snapshot else '0' }} &middot; pending sweeps {{ data.latest_snapshot.pending_sweeps_count|fmt_int if data.latest_snapshot else '0' }}.</p>
     </article>
 </section>
 
 <section class="metric-grid">
     <article class="metric-card">
-        <span class="metric-label">Total positions</span>
-        <strong>{{ data.summary.total_positions|fmt_int if data.summary else '0' }}</strong>
+        <span class="metric-label">Total PnL</span>
+        <strong>{{ data.summary.total_pnl|fmt_money if data.summary else '—' }}</strong>
     </article>
     <article class="metric-card">
-        <span class="metric-label">Active positions</span>
-        <strong>{{ data.summary.active_positions|fmt_int if data.summary else '0' }}</strong>
+        <span class="metric-label">Win rate</span>
+        <strong>{{ data.summary.win_rate|fmt_pct if data.summary else '—' }}</strong>
     </article>
     <article class="metric-card">
-        <span class="metric-label">Settled positions</span>
-        <strong>{{ data.summary.settled_positions|fmt_int if data.summary else '0' }}</strong>
-    </article>
-    <article class="metric-card">
-        <span class="metric-label">Aggregate PnL</span>
-        <strong>{{ data.summary.total_pnl|fmt_money if data.summary else '-' }}</strong>
-    </article>
-    <article class="metric-card">
-        <span class="metric-label">Winning positions</span>
+        <span class="metric-label">Wins</span>
         <strong>{{ data.summary.winning_positions|fmt_int if data.summary else '0' }}</strong>
     </article>
     <article class="metric-card">
-        <span class="metric-label">Losing positions</span>
+        <span class="metric-label">Losses</span>
         <strong>{{ data.summary.losing_positions|fmt_int if data.summary else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Active</span>
+        <strong>{{ data.summary.active_positions|fmt_int if data.summary else '0' }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Avg hold (min)</span>
+        <strong>{{ data.summary.avg_hold_minutes|fmt_int if data.summary else '—' }}</strong>
     </article>
 </section>
 
-<section class="panel-grid panel-grid-3">
-    <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Positions by model</span></div>
-        <canvas id="trades-model-positions"></canvas>
-    </article>
+<section class="panel-grid panel-grid-2">
     <article class="panel-card chart-card">
         <div class="card-head"><span class="eyebrow">PnL by model</span></div>
         <canvas id="trades-model-pnl"></canvas>
     </article>
     <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Status mix</span></div>
-        <canvas id="trades-status-mix"></canvas>
+        <div class="card-head"><span class="eyebrow">Positions by model</span></div>
+        <canvas id="trades-model-positions"></canvas>
     </article>
 </section>
 
 <section class="panel-grid panel-grid-2">
     <article class="panel-card">
-        <div class="card-head"><span class="eyebrow">Recent positions</span></div>
-        <div class="table-wrap tall">
+        <div class="card-head"><span class="eyebrow">Open positions</span></div>
+        <div class="table-wrap">
             <table>
                 <thead>
-                    <tr>
-                        <th>Signal</th>
-                        <th>Model</th>
-                        <th>Mode</th>
-                        <th>Direction</th>
-                        <th>Status</th>
-                        <th>Entry</th>
-                        <th>Exit</th>
-                        <th>PnL</th>
-                    </tr>
+                    <tr><th>Opened</th><th>Model</th><th>TF</th><th>Dir</th><th>Entry</th><th>Size</th><th>Unrealised PnL</th></tr>
                 </thead>
                 <tbody>
-                    {% for row in data.positions %}
+                    {% for row in data.open_positions %}
                     <tr>
-                        <td>{{ row.signal_id }}</td>
+                        <td>{{ row.open_time|fmt_dt }}</td>
                         <td>{{ row.model_code }}</td>
-                        <td>{{ row.mode }}</td>
-                        <td>{{ row.direction }}</td>
-                        <td><span class="status-pill {{ 'ok' if row.status == 'ACTIVE' else 'info' }}">{{ row.status }}</span></td>
-                        <td>{{ row.entry_time|fmt_dt }}</td>
-                        <td>{{ row.exit_time|fmt_dt }}</td>
-                        <td>{{ row.pnl_cash|fmt_money }}</td>
+                        <td>{{ row.timeframe }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.direction == 'LONG' else 'info' }}">{{ row.direction }}</span></td>
+                        <td>{{ row.entry_price|fmt_money }}</td>
+                        <td>{{ row.stake_amount|fmt_money }}</td>
+                        <td style="color:var(--mint);font-family:var(--mono)">{{ row.unrealised_pnl|fmt_money }}</td>
                     </tr>
                     {% else %}
-                    <tr><td colspan="8" class="empty-state">No positions found.</td></tr>
+                    <tr><td colspan="7" class="empty-state">No open positions.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
     </article>
+
     <article class="panel-card">
-        <div class="card-head"><span class="eyebrow">Lifecycle stream</span></div>
-        <div class="table-wrap tall">
+        <div class="card-head"><span class="eyebrow">Recent closed trades</span></div>
+        <div class="table-wrap">
             <table>
                 <thead>
-                    <tr>
-                        <th>Signal</th>
-                        <th>Model</th>
-                        <th>Mode</th>
-                        <th>Event</th>
-                        <th>Status</th>
-                        <th>Time</th>
-                    </tr>
+                    <tr><th>Opened</th><th>Closed</th><th>Model</th><th>Dir</th><th>PnL</th><th>Result</th></tr>
                 </thead>
                 <tbody>
-                    {% for row in data.lifecycle %}
+                    {% for row in data.recent_closed %}
                     <tr>
-                        <td>{{ row.signal_id }}</td>
+                        <td>{{ row.open_time|fmt_dt }}</td>
+                        <td>{{ row.close_time|fmt_dt }}</td>
                         <td>{{ row.model_code }}</td>
-                        <td>{{ row.mode }}</td>
-                        <td>{{ row.event_type }}</td>
-                        <td>{{ row.status or '-' }}</td>
-                        <td>{{ row.event_time|fmt_dt }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.direction == 'LONG' else 'info' }}">{{ row.direction }}</span></td>
+                        <td style="color:{{ 'var(--mint)' if row.pnl_cash >= 0 else 'var(--rose)' }};font-family:var(--mono)">{{ row.pnl_cash|fmt_money }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.result == 'win' else 'danger' }}">{{ row.result }}</span></td>
                     </tr>
                     {% else %}
-                    <tr><td colspan="6" class="empty-state">No lifecycle events found.</td></tr>
+                    <tr><td colspan="6" class="empty-state">No closed trades found.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
     </article>
 </section>
+
 {% endblock %}
 {% block scripts %}
-<script type="application/json" data-chart-for="trades-model-positions">{{ data.charts.model_positions|tojson }}</script>
 <script type="application/json" data-chart-for="trades-model-pnl">{{ data.charts.model_pnl|tojson }}</script>
-<script type="application/json" data-chart-for="trades-status-mix">{{ data.charts.status_mix|tojson }}</script>
+<script type="application/json" data-chart-for="trades-model-positions">{{ data.charts.model_positions|tojson }}</script>
 {% endblock %}

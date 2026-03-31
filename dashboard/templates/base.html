@@ -1,76 +1,243 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ title }} | {{ page_title }}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }} — {{ page_title }}</title>
+    {% block head %}{% endblock %}
     <link rel="stylesheet" href="{{ url_for('static', path='dashboard.css') }}">
     {% if inline_dashboard_css %}
     <style>{{ inline_dashboard_css | safe }}</style>
     {% endif %}
 </head>
 <body data-refresh-seconds="{{ refresh_seconds }}">
-    <div class="page-shell">
-        <aside class="sidebar">
-            <div class="brand-block">
-                <div class="brand-kicker">Deriv Volatility 75</div>
+<div class="page-shell">
+
+    <!-- ── Sidebar ────────────────────────────────────── -->
+    <aside class="sidebar">
+        <div class="brand-block">
+            <div class="brand-kicker">Deriv V75 Strategy</div>
+            <div class="brand-logo">
+                <div class="brand-icon">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                        <path d="M8 2L14 5.5V10.5L8 14L2 10.5V5.5L8 2Z" stroke="#fff" stroke-width="1.5" fill="none"/>
+                        <circle cx="8" cy="8" r="2" fill="#fff" opacity="0.9"/>
+                    </svg>
+                </div>
                 <div class="brand-title">R75 Control Room</div>
-                <div class="brand-subtitle">Read-only monitoring surface for the live strategy stack.</div>
             </div>
-            <nav class="nav-links">
-                <a class="nav-link {% if page == 'overview' %}active{% endif %}" href="/overview">Overview</a>
-                <a class="nav-link {% if page == 'startup' %}active{% endif %}" href="/startup">Startup</a>
-                <a class="nav-link {% if page == 'warehouse' %}active{% endif %}" href="/warehouse">Warehouse</a>
-                <a class="nav-link {% if page == 'signals' %}active{% endif %}" href="/signals">Signals</a>
-                <a class="nav-link {% if page == 'trades' %}active{% endif %}" href="/trades">Trades</a>
-                <a class="nav-link {% if page == 'activity' %}active{% endif %}" href="/activity">Activity</a>
-                <a class="nav-link {% if page == 'infra' %}active{% endif %}" href="/infra">Infra</a>
-            </nav>
-            <div class="sidebar-foot">
-                <div class="meta-block">
-                    <span class="meta-label">Strategy</span>
-                    <span class="meta-value">{{ strategy_code }}</span>
-                </div>
-                <div class="meta-block">
-                    <span class="meta-label">Symbol</span>
-                    <span class="meta-value">{{ symbol }}</span>
-                </div>
-                <div class="meta-block">
-                    <span class="meta-label">UTC Now</span>
-                    <span class="meta-value">{{ utc_now|fmt_dt }}</span>
-                </div>
-                <div class="sidebar-actions">
-                    <a class="ghost-link" href="/health">Health</a>
-                    <a class="ghost-link" href="/api/docs">API Docs</a>
+            <div class="brand-subtitle">Algorithmic trading operations monitor &amp; infrastructure health dashboard.</div>
+        </div>
+
+        <nav class="nav-section">
+            <span class="nav-section-label">Operations</span>
+            <div class="nav-links">
+                <a class="nav-link {{ 'active' if page == 'overview' else '' }}" href="{{ url_for('overview') }}">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"/>
+                        <rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"/>
+                        <rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"/>
+                        <rect x="9" y="9" width="5.5" height="5.5" rx="1.2"/>
+                    </svg>
+                    Overview
+                </a>
+                <a class="nav-link {{ 'active' if 'startup' in request.url.path else '' }}" href="{{ url_for('startup') }}">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M8 1.5v4M8 10.5v4M1.5 8h4M10.5 8h4"/>
+                        <circle cx="8" cy="8" r="2.5"/>
+                    </svg>
+                    Startup &amp; Gaps
+                </a>
+                <a class="nav-link {{ 'active' if 'warehouse' in request.url.path else '' }}" href="{{ url_for('warehouse') }}">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M2 12L5 8l3 2 3-5 3 4"/><path d="M2 14h12"/>
+                    </svg>
+                    Warehouse
+                </a>
+                <a class="nav-link {{ 'active' if 'signals' in request.url.path else '' }}" href="{{ url_for('signals') }}">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="8" cy="8" r="6.5"/>
+                        <path d="M5.5 8.5l1.5 1.5 3.5-3.5"/>
+                    </svg>
+                    Signals
+                </a>
+                <a class="nav-link {{ 'active' if 'trades' in request.url.path else '' }}" href="{{ url_for('trades') }}">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M2 11L5 7l3 2 3-5 3 4"/>
+                        <rect x="1.5" y="1.5" width="13" height="13" rx="2"/>
+                    </svg>
+                    Trades
+                </a>
+                <a class="nav-link {{ 'active' if 'activity' in request.url.path else '' }}" href="{{ url_for('activity') }}">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="8" cy="8" r="6.5"/><path d="M8 5v3l2 2"/>
+                    </svg>
+                    Activity
+                </a>
+                <a class="nav-link {{ 'active' if 'infra' in request.url.path else '' }}" href="{{ url_for('infra') }}">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="1.5" y="4" width="13" height="9" rx="1.5"/>
+                        <path d="M5 4V3a1 1 0 011-1h4a1 1 0 011 1v1"/>
+                        <path d="M8 9V7M8 11v-.5"/>
+                    </svg>
+                    Infrastructure
+                </a>
+            </div>
+
+            <span class="nav-section-label" style="margin-top:20px">Coming soon</span>
+            <div class="nav-links">
+                <span class="nav-link future">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="8" cy="5.5" r="3"/>
+                        <path d="M2 14c0-3.3 2.7-6 6-6s6 2.7 6 6"/>
+                    </svg>
+                    Account
+                    <span class="nav-badge">Soon</span>
+                </span>
+                <span class="nav-link future">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="1.5" y="3" width="13" height="10" rx="2"/>
+                        <path d="M5 7h6M5 10h4"/>
+                    </svg>
+                    Subscriptions
+                    <span class="nav-badge">Soon</span>
+                </span>
+                <span class="nav-link future">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13z"/>
+                        <path d="M6 6c0-1.1.9-2 2-2s2 .9 2 2c0 .8-.5 1.5-1.2 1.8L8 10"/>
+                        <circle cx="8" cy="12" r=".5" fill="currentColor"/>
+                    </svg>
+                    AI Insights
+                    <span class="nav-badge">Soon</span>
+                </span>
+                <span class="nav-link future">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M13.5 10.5a5.5 5.5 0 10-11 0"/>
+                        <path d="M2.5 10.5v1a1 1 0 001 1h9a1 1 0 001-1v-1"/>
+                        <path d="M8 2v1.5"/>
+                    </svg>
+                    Alerts
+                    <span class="nav-badge">Soon</span>
+                </span>
+            </div>
+        </nav>
+
+        <!-- Admin identity block -->
+        {% if current_user %}
+        <div class="admin-identity">
+            <div class="admin-avatar">{{ current_user.initials|default('OP') }}</div>
+            <div class="admin-info">
+                <div class="admin-name">{{ current_user.display_name|default('Operator') }}</div>
+                <span class="admin-role {{ current_user.role|default('operator') }}">{{ current_user.role|default('operator')|upper }}</span>
+            </div>
+            <div class="admin-session-dot"></div>
+        </div>
+        {% endif %}
+
+        <div class="sidebar-foot">
+            <div class="meta-block">
+                <span class="meta-label">Strategy</span>
+                <span class="meta-value">{{ strategy_code }}</span>
+            </div>
+            <div class="meta-block">
+                <span class="meta-label">Symbol</span>
+                <span class="meta-value">{{ symbol }}</span>
+            </div>
+            <div class="meta-block">
+                <span class="meta-label">UTC</span>
+                <span class="meta-value">{{ utc_now|fmt_dt }}</span>
+            </div>
+            <div class="sidebar-actions">
+                <a class="ghost-link" href="{{ request.url }}">↻ Refresh</a>
+                <button class="toggle-btn" id="auto-refresh-toggle">Auto: ON</button>
+            </div>
+        </div>
+    </aside>
+
+    <!-- ── Main panel ──────────────────────────────────── -->
+    <main class="main-panel">
+        <section class="topbar">
+            <div>
+                <span class="eyebrow">{{ page_title }}</span>
+                <h1>{{ title }}</h1>
+                <p class="topbar-summary">{{ page_summary }}</p>
+                <div class="page-chips">
+                    <span class="page-chip">{{ strategy_code }}</span>
+                    <span class="page-chip">{{ symbol }}</span>
+                    <span class="page-chip">{{ utc_now|fmt_dt }}</span>
                 </div>
             </div>
-        </aside>
-        <main class="main-panel">
-            <header class="topbar">
-                <div class="topbar-copy">
-                    <div class="eyebrow">Operational monitoring</div>
-                    <h1>{{ page_title }}</h1>
-                    <p class="topbar-summary">{{ page_summary }}</p>
-                    <div class="page-chips">
-                        <span class="page-chip">Strategy {{ strategy_code }}</span>
-                        <span class="page-chip">Symbol {{ symbol }}</span>
-                        <span class="page-chip">UTC {{ utc_now|fmt_dt }}</span>
+            <div class="topbar-actions">
+                <!-- Environment badge -->
+                {% if env %}
+                <span class="env-badge {{ env }}">
+                    <span class="env-badge-dot"></span>
+                    {{ env|upper }}
+                </span>
+                {% endif %}
+
+                {% if not current_user %}
+                <a class="ghost-link" href="{{ url_for('login') }}">Admin Login</a>
+                {% endif %}
+                <a class="ghost-link" href="{{ request.url }}">↻ Refresh</a>
+                <button class="toggle-btn" id="auto-refresh-toggle-top">Auto: ON</button>
+                <div class="refresh-chip">in <span id="refresh-countdown">{{ refresh_seconds }}</span>s</div>
+
+                <!-- Session chip with account dropdown -->
+                {% if current_user %}
+                <div class="session-chip" id="session-chip" role="button" tabindex="0">
+                    <div class="session-chip-avatar">{{ current_user.initials|default('OP') }}</div>
+                    <span class="session-chip-name">{{ current_user.display_name|default('Operator') }}</span>
+                    <svg class="session-chip-caret" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M3 4.5l3 3 3-3"/>
+                    </svg>
+
+                    <div class="account-dropdown" id="account-dropdown" style="display:none">
+                        <div class="dropdown-head">
+                            <div class="dropdown-head-name">{{ current_user.display_name|default('Operator') }}</div>
+                            <div class="dropdown-head-email">{{ current_user.email|default('operator@r75.systems') }}</div>
+                        </div>
+                        <div class="dropdown-items">
+                            <a class="dropdown-item future" href="#" style="opacity:.5;pointer-events:none">
+                                <svg class="dropdown-item-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="5.5" r="3"/><path d="M2 14c0-3.3 2.7-6 6-6s6 2.7 6 6"/></svg>
+                                Account settings
+                                <span class="nav-badge" style="margin-left:auto">Soon</span>
+                            </a>
+                            <a class="dropdown-item future" href="#" style="opacity:.5;pointer-events:none">
+                                <svg class="dropdown-item-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="3" width="13" height="10" rx="2"/><path d="M5 7h6M5 10h4"/></svg>
+                                Billing &amp; subscription
+                                <span class="nav-badge" style="margin-left:auto">Soon</span>
+                            </a>
+                            <a class="dropdown-item future" href="#" style="opacity:.5;pointer-events:none">
+                                <svg class="dropdown-item-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="7" width="12" height="8" rx="1.5"/><path d="M5 7V5a3 3 0 016 0v2"/></svg>
+                                Security &amp; 2FA
+                                <span class="nav-badge" style="margin-left:auto">Soon</span>
+                            </a>
+                            <div class="dropdown-sep"></div>
+                            <a class="dropdown-item danger" href="{{ url_for('logout') if logout_url is not defined else '/logout' }}">
+                                <svg class="dropdown-item-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 8H3M6 5l-3 3 3 3"/><path d="M9 3h4v10H9"/></svg>
+                                Sign out
+                            </a>
+                        </div>
+                        <div class="dropdown-session-info">
+                            Session &bull; {{ current_user.session_start|fmt_dt if current_user.session_start is defined else 'active' }}
+                        </div>
                     </div>
                 </div>
-                <div class="topbar-actions">
-                    <button class="toggle-btn" id="auto-refresh-toggle" type="button">Auto refresh on</button>
-                    <div class="refresh-chip">Refresh in <span id="refresh-countdown">{{ refresh_seconds }}</span>s</div>
-                    <a class="primary-btn" href="{{ request.url.path }}">Refresh now</a>
-                </div>
-            </header>
+                {% endif %}
+            </div>
+        </section>
+
+        <section id="page-content" data-page="{{ page }}">
             {% block content %}{% endblock %}
-        </main>
-    </div>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-    <script src="{{ url_for('static', path='dashboard.js') }}"></script>
-    {% block scripts %}{% endblock %}
+        </section>
+    </main>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+<script src="{{ url_for('static', path='dashboard.js') }}"></script>
+{% block scripts %}{% endblock %}
 </body>
 </html>

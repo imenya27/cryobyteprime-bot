@@ -535,7 +535,32 @@ class DashboardQueryService:
     async def fetch_signals(self) -> dict[str, Any]:
         async with self.pool.acquire() as conn:
             signal_rows = await conn.fetch(
-                "SELECT * FROM v_signal_state WHERE strategy_code = $1 AND symbol = $2 ORDER BY latest_event_time DESC LIMIT 40",
+                """
+                SELECT
+                    vss.signal_ref,
+                    vss.signal_id,
+                    vss.strategy_code,
+                    vss.model_code,
+                    vss.symbol,
+                    vss.timeframe,
+                    vss.mode,
+                    vss.latest_event_type,
+                    vss.latest_reason,
+                    vss.latest_event_time,
+                    vss.payload,
+                    COALESCE(
+                        vss.payload ->> 'direction',
+                        sp.metadata ->> 'direction',
+                        sp.direction
+                    ) AS direction,
+                    NULLIF(vss.payload ->> 'signal_strength', '')::double precision AS signal_strength
+                FROM v_signal_state vss
+                LEFT JOIN strategy_positions sp ON sp.signal_id = vss.signal_id
+                WHERE vss.strategy_code = $1
+                  AND vss.symbol = $2
+                ORDER BY vss.latest_event_time DESC
+                LIMIT 40
+                """,
                 self.settings.strategy_code,
                 self.settings.symbol,
             )
@@ -796,7 +821,11 @@ class DashboardQueryService:
                         tf.code AS timeframe,
                         sse.signal_ref AS reference_id,
                         sse.reason AS detail,
-                        NULL::text AS direction,
+                        COALESCE(
+                            sse.payload ->> 'direction',
+                            sse.payload ->> 'trade_direction',
+                            sse.payload ->> 'side'
+                        ) AS direction,
                         NULL::double precision AS pnl_cash
                     FROM strategy_signal_events sse
                     JOIN strategies s ON s.strategy_id = sse.strategy_id
@@ -815,7 +844,7 @@ class DashboardQueryService:
                         tle.event_type AS activity_type,
                         tle.mode,
                         COALESCE(sm.model_code, 'unknown') AS model_code,
-                        NULL::text AS timeframe,
+                        COALESCE(sig_tf.timeframe, sp.metadata ->> 'timeframe') AS timeframe,
                         tle.signal_id AS reference_id,
                         COALESCE(tle.status, sp.contract_id) AS detail,
                         sp.direction,
@@ -825,6 +854,14 @@ class DashboardQueryService:
                     LEFT JOIN strategy_models sm ON sm.model_id = tle.model_id
                     LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
                     LEFT JOIN strategy_positions sp ON sp.signal_id = tle.signal_id
+                    LEFT JOIN LATERAL (
+                        SELECT tf.code AS timeframe
+                        FROM strategy_signal_events sse_tf
+                        LEFT JOIN timeframes tf ON tf.timeframe_id = sse_tf.timeframe_id
+                        WHERE sse_tf.signal_id = tle.signal_id
+                        ORDER BY sse_tf.event_time DESC NULLS LAST, sse_tf.signal_event_id DESC
+                        LIMIT 1
+                    ) sig_tf ON TRUE
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
                       AND tle.event_time >= NOW() - INTERVAL '48 hours'
@@ -1032,6 +1069,7 @@ class DashboardQueryService:
                 SELECT
                     sp.signal_id,
                     COALESCE(sm.model_code, 'unknown') AS model_code,
+                    sig_tf.timeframe AS timeframe,
                     sp.mode,
                     sp.direction,
                     sp.status,
@@ -1040,14 +1078,42 @@ class DashboardQueryService:
                     sp.entry_price,
                     sp.exit_price,
                     sp.pnl_cash,
-                    sp.contract_id
+                    sp.contract_id,
+                    sp.metadata
                 FROM strategy_positions sp
                 JOIN strategies s ON s.strategy_id = sp.strategy_id
                 LEFT JOIN strategy_models sm ON sm.model_id = sp.model_id
                 LEFT JOIN instruments i ON i.instrument_id = sp.instrument_id
+                LEFT JOIN LATERAL (
+                    SELECT tf.code AS timeframe
+                    FROM strategy_signal_events sse
+                    LEFT JOIN timeframes tf ON tf.timeframe_id = sse.timeframe_id
+                    WHERE sse.signal_id = sp.signal_id
+                    ORDER BY sse.event_time DESC NULLS LAST, sse.signal_event_id DESC
+                    LIMIT 1
+                ) sig_tf ON TRUE
                 WHERE s.strategy_code = $1 AND (i.symbol = $2 OR i.symbol IS NULL)
                 ORDER BY COALESCE(sp.exit_time, sp.entry_time, sp.updated_at) DESC
                 LIMIT 40
+                """,
+                self.settings.strategy_code,
+                self.settings.symbol,
+            )
+            latest_snapshot = await conn.fetchrow(
+                """
+                SELECT
+                    rs.mode,
+                    rs.snapshot_time,
+                    rs.balance,
+                    rs.open_trades_count,
+                    rs.pending_sweeps_count
+                FROM strategy_runtime_snapshots rs
+                JOIN strategies s ON s.strategy_id = rs.strategy_id
+                LEFT JOIN instruments i ON i.instrument_id = rs.instrument_id
+                WHERE s.strategy_code = $1
+                  AND (i.symbol = $2 OR i.symbol IS NULL)
+                ORDER BY rs.snapshot_time DESC
+                LIMIT 1
                 """,
                 self.settings.strategy_code,
                 self.settings.symbol,
@@ -1115,6 +1181,7 @@ class DashboardQueryService:
             "generated_at": _json_safe(datetime.now(timezone.utc)),
             "summary": summary_payload,
             "positions": _rows_to_dicts(positions),
+            "latest_snapshot": _json_safe(dict(latest_snapshot)) if latest_snapshot else None,
             "lifecycle": _rows_to_dicts(lifecycle),
             "by_model": model_mix,
             "status_mix": status_mix,

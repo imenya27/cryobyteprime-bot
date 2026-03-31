@@ -1,0 +1,210 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Login - {{ title }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', path='dashboard.css') }}">
+    {% if inline_dashboard_css %}
+    <style>{{ inline_dashboard_css | safe }}</style>
+    {% endif %}
+</head>
+<body>
+<div class="auth-page">
+    <div class="auth-split">
+        <section class="auth-brand-panel">
+            <div class="auth-brand-logo">
+                <div class="auth-brand-icon">
+                    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M8 2L14 5.5V10.5L8 14L2 10.5V5.5L8 2Z" stroke="#fff" stroke-width="1.5"/>
+                        <circle cx="8" cy="8" r="2" fill="#fff" opacity="0.9"/>
+                    </svg>
+                </div>
+                <div>
+                    <div class="auth-brand-name">R75 Control Room</div>
+                    <div class="auth-brand-tagline">ADMIN ACCESS</div>
+                </div>
+            </div>
+
+            <h1 class="auth-headline">Secure operator access for live monitoring.</h1>
+            <p class="auth-subline">Sign in to view strategy health, signal flow, warehouse readiness, and infrastructure status.</p>
+
+            <div class="auth-features">
+                <div class="auth-feature">
+                    <div class="auth-feature-icon">
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                            <path d="M2 12L5 8l3 2 3-5 3 4"/><path d="M2 14h12"/>
+                        </svg>
+                    </div>
+                    <div class="auth-feature-text">
+                        <strong>Live operations visibility</strong>
+                        <span>See runtime snapshots, trade posture, and event flow in real time.</span>
+                    </div>
+                </div>
+                <div class="auth-feature">
+                    <div class="auth-feature-icon">
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                            <rect x="1.5" y="4" width="13" height="9" rx="1.5"/>
+                            <path d="M5 4V3a1 1 0 011-1h4a1 1 0 011 1v1"/>
+                        </svg>
+                    </div>
+                    <div class="auth-feature-text">
+                        <strong>Restricted admin session</strong>
+                        <span>Session-based access controls protect dashboard operations.</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="auth-form-panel">
+            <div class="env-badge {{ 'live' if env == 'live' else ('demo' if env == 'demo' else 'staging') }}">
+                <span class="env-badge-dot"></span>
+                {{ env|upper if env else 'LIVE' }}
+            </div>
+
+            {% if error %}
+            <div class="auth-error-banner">
+                <svg class="auth-error-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6.5"/>
+                    <path d="M8 5v3M8 10.5v.5"/>
+                </svg>
+                <div class="auth-error-text">
+                    <strong>{{ error.title|default('Access denied') }}</strong>
+                    {{ error.message|default('Invalid username or password.') }}
+                </div>
+            </div>
+            {% endif %}
+
+            {% if session_expired %}
+            <div class="auth-error-banner" style="background:rgba(245,200,66,0.07);border-color:rgba(245,200,66,0.22)">
+                <svg class="auth-error-icon" style="color:var(--gold)" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6.5"/><path d="M8 5v3l2 2"/>
+                </svg>
+                <div class="auth-error-text">
+                    <strong style="color:var(--gold)">Session expired</strong>
+                    Please sign in again to continue.
+                </div>
+            </div>
+            {% endif %}
+
+            {% if not require_2fa %}
+            <div class="auth-form-head">
+                <h2>Admin login</h2>
+                <p>Enter your admin credentials to access the dashboard.</p>
+            </div>
+
+            <form method="POST" action="{{ url_for('login_post') if login_post_url is not defined else login_post_url }}">
+                {% if csrf_token is defined %}
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                {% endif %}
+                <input type="hidden" name="next" value="{{ next_path|default('/overview') }}">
+
+                <div class="auth-fields">
+                    <div class="auth-field-wrap">
+                        <label class="auth-field-label" for="username">Username</label>
+                        <div class="auth-input-wrap">
+                            <input
+                                class="auth-input {{ 'error' if error else '' }}"
+                                type="text"
+                                id="username"
+                                name="username"
+                                autocomplete="username"
+                                placeholder="admin"
+                                value="{{ prefill_username|default('', true) }}"
+                                autofocus
+                                required
+                            >
+                        </div>
+                    </div>
+
+                    <div class="auth-field-wrap">
+                        <label class="auth-field-label" for="password">
+                            Password
+                            <a class="auth-field-note" href="{{ url_for('forgot_password') if forgot_url is not defined else '#' }}">Forgot password?</a>
+                        </label>
+                        <div class="auth-input-wrap">
+                            <input
+                                class="auth-input {{ 'error' if error else '' }}"
+                                type="password"
+                                id="password"
+                                name="password"
+                                autocomplete="current-password"
+                                placeholder="Enter password"
+                                required
+                            >
+                            <button class="auth-input-icon" id="toggle-pw" type="button" aria-label="Show or hide password">
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                                    <path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/>
+                                    <circle cx="8" cy="8" r="2"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="auth-options-row">
+                    <label class="auth-checkbox-wrap">
+                        <input class="auth-checkbox" type="checkbox" name="remember" {{ 'checked' if remember else '' }}>
+                        <span class="auth-checkbox-label">Remember this device</span>
+                    </label>
+                </div>
+
+                <button class="auth-submit" type="submit" id="auth-submit-btn">
+                    Sign in
+                </button>
+            </form>
+            {% else %}
+            <div class="auth-form-head">
+                <h2>Two-factor verification</h2>
+                <p>Enter your verification code to continue.</p>
+            </div>
+            <form method="POST" action="{{ url_for('login_2fa') if login_2fa_url is not defined else '#' }}">
+                {% if csrf_token is defined %}
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                {% endif %}
+                <input type="hidden" name="next" value="{{ next_path|default('/overview') }}">
+                <div class="auth-2fa-code-row">
+                    {% for _ in range(6) %}
+                    <input class="auth-2fa-digit" type="text" maxlength="1" inputmode="numeric" pattern="[0-9]" autocomplete="one-time-code">
+                    {% endfor %}
+                </div>
+                <button class="auth-submit" type="submit">Verify</button>
+                <p class="auth-2fa-hint"><a href="{{ url_for('login') }}">Back to login</a></p>
+            </form>
+            {% endif %}
+
+            <div class="auth-divider">admin only</div>
+            <p class="auth-footer-note">Unauthorized access attempts are logged.</p>
+        </section>
+    </div>
+</div>
+
+<script>
+const togglePw = document.getElementById('toggle-pw');
+const pwInput = document.getElementById('password');
+if (togglePw && pwInput) {
+  togglePw.addEventListener('click', () => {
+    pwInput.type = pwInput.type === 'password' ? 'text' : 'password';
+  });
+}
+
+const form = document.querySelector('form');
+const submitBtn = document.getElementById('auth-submit-btn');
+if (form && submitBtn) {
+  form.addEventListener('submit', () => {
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Signing in...';
+  });
+}
+
+document.querySelectorAll('.auth-2fa-digit').forEach((el, i, all) => {
+  el.addEventListener('input', () => {
+    if (el.value.length === 1 && i < all.length - 1) all[i + 1].focus();
+  });
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Backspace' && !el.value && i > 0) all[i - 1].focus();
+  });
+});
+</script>
+</body>
+</html>

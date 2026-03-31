@@ -21,6 +21,9 @@ logs/
 backup/
 .tmp/
 .tmp*/
+.tmp_*.py
+analysis/charts/
+dashboard/*.zip
 dump.rdb
 
 # IDE

@@ -1,142 +1,110 @@
 {% extends "base.html" %}
 {% block content %}
+
 <section class="hero-grid warehouse-hero-grid">
     <article class="hero-card large">
         <div class="card-head">
-            <span class="eyebrow">Warehouse posture</span>
-            <span class="status-pill {{ 'ok' if data.summary.unresolved_gaps == 0 else 'warn' }}">{{ 'clean continuity' if data.summary.unresolved_gaps == 0 else 'gap review needed' }}</span>
+            <span class="eyebrow">Data warehouse</span>
+            <span class="status-pill {{ 'ok' if data.summary.all_fresh else 'warn' }}">{{ 'fresh' if data.summary.all_fresh else 'stale' }}</span>
         </div>
-        <h2>{{ data.summary.total_rows|fmt_int }} candles are currently warehoused across {{ data.summary.storage_frames|fmt_int }} supported frames.</h2>
-        <p class="lede">
-            This page tracks whether the durable candle warehouse is fresh enough for strategy replay, operator trust, and future analytics or AI feature extraction.
-        </p>
+        <h2>{{ data.summary.total_rows|fmt_int }} candles across {{ data.summary.storage_frames|fmt_int }} supported frames.</h2>
+        <p class="lede">{{ data.summary.freshest_timeframe.row_count|fmt_int }} rows in the freshest frame — latest candle at {{ data.summary.freshest_timeframe.latest_open_time|fmt_dt }}. All gap audit results are visible in the Startup page.</p>
         <div class="hero-stat-row">
             <div class="hero-stat">
-                <span>Tolerated gaps</span>
-                <strong>{{ data.summary.tolerated_gaps|fmt_int }}</strong>
+                <span>Total rows</span>
+                <strong>{{ data.summary.total_rows|fmt_int }}</strong>
             </div>
             <div class="hero-stat">
-                <span>Unresolved gaps</span>
-                <strong>{{ data.summary.unresolved_gaps|fmt_int }}</strong>
+                <span>Frames</span>
+                <strong>{{ data.summary.storage_frames|fmt_int }}</strong>
             </div>
             <div class="hero-stat">
-                <span>Freshest TF</span>
-                <strong>{{ data.summary.freshest_timeframe.timeframe if data.summary.freshest_timeframe else '-' }}</strong>
+                <span>Freshest</span>
+                <strong>{{ data.summary.freshest_timeframe.timeframe }}</strong>
             </div>
             <div class="hero-stat">
-                <span>Stalest TF</span>
-                <strong>{{ data.summary.stalest_timeframe.timeframe if data.summary.stalest_timeframe else '-' }}</strong>
+                <span>Stalest</span>
+                <strong>{{ data.summary.stalest_timeframe.timeframe }}</strong>
             </div>
         </div>
     </article>
+
     <article class="hero-card accent">
-        <div class="card-head"><span class="eyebrow">Freshness leader</span></div>
-        {% if data.summary.freshest_timeframe %}
+        <div class="card-head"><span class="eyebrow">Freshest frame</span></div>
         <h3>{{ data.summary.freshest_timeframe.timeframe }}</h3>
-        <p>{{ data.summary.freshest_timeframe.row_count|fmt_int }} rows with latest candle at {{ data.summary.freshest_timeframe.latest_open_time|fmt_dt }}.</p>
-        <div class="micro-meta">
-            <span>{{ data.summary.freshest_timeframe.latest_age_seconds|default('-', true) }}s lag</span>
-            <span>{{ data.summary.freshest_timeframe.coverage_days|default('-', true) }} days tracked</span>
-        </div>
-        {% endif %}
+        <p>{{ data.summary.freshest_timeframe.row_count|fmt_int }} rows &middot; latest candle at {{ data.summary.freshest_timeframe.latest_open_time|fmt_dt }}.</p>
     </article>
+
     <article class="hero-card secondary">
-        <div class="card-head"><span class="eyebrow">Freshness laggard</span></div>
-        {% if data.summary.stalest_timeframe %}
+        <div class="card-head"><span class="eyebrow">Stalest frame</span></div>
         <h3>{{ data.summary.stalest_timeframe.timeframe }}</h3>
-        <p>{{ data.summary.stalest_timeframe.row_count|fmt_int }} rows with latest candle at {{ data.summary.stalest_timeframe.latest_open_time|fmt_dt }}.</p>
-        <div class="micro-meta">
-            <span>{{ data.summary.stalest_timeframe.latest_age_seconds|default('-', true) }}s lag</span>
-            <span>{{ data.summary.stalest_timeframe.coverage_days|default('-', true) }} days tracked</span>
-        </div>
-        {% endif %}
+        <p>{{ data.summary.stalest_timeframe.row_count|fmt_int }} rows &middot; latest candle at {{ data.summary.stalest_timeframe.latest_open_time|fmt_dt }}.</p>
     </article>
 </section>
 
 <section class="metric-grid">
+    {% for row in data.frame_stats %}
     <article class="metric-card">
-        <span class="metric-label">Total rows</span>
-        <strong>{{ data.summary.total_rows|fmt_int }}</strong>
+        <span class="metric-label">{{ row.timeframe }} rows</span>
+        <strong>{{ row.row_count|fmt_int }}</strong>
     </article>
-    <article class="metric-card">
-        <span class="metric-label">Frames tracked</span>
-        <strong>{{ data.summary.storage_frames|fmt_int }}</strong>
-    </article>
-    <article class="metric-card">
-        <span class="metric-label">Tolerated gaps</span>
-        <strong>{{ data.summary.tolerated_gaps|fmt_int }}</strong>
-    </article>
-    <article class="metric-card">
-        <span class="metric-label">Unresolved gaps</span>
-        <strong>{{ data.summary.unresolved_gaps|fmt_int }}</strong>
-    </article>
+    {% endfor %}
 </section>
 
-<section class="panel-grid panel-grid-3">
+<section class="panel-grid panel-grid-2">
     <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Warehouse coverage</span></div>
-        <canvas id="warehouse-coverage"></canvas>
+        <div class="card-head"><span class="eyebrow">Row distribution</span></div>
+        <canvas id="warehouse-rows"></canvas>
     </article>
     <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Warehouse freshness</span></div>
-        <canvas id="warehouse-freshness"></canvas>
-    </article>
-    <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Gap audit mix</span></div>
-        <canvas id="warehouse-gaps"></canvas>
+        <div class="card-head"><span class="eyebrow">Candle age by frame</span></div>
+        <canvas id="warehouse-age"></canvas>
     </article>
 </section>
 
 <section class="panel-grid panel-grid-2">
     <article class="panel-card">
-        <div class="card-head"><span class="eyebrow">Coverage table</span></div>
+        <div class="card-head"><span class="eyebrow">Frame stats</span></div>
         <div class="table-wrap">
             <table>
                 <thead>
-                    <tr>
-                        <th>TF</th>
-                        <th>Rows</th>
-                        <th>Earliest</th>
-                        <th>Latest</th>
-                        <th>Coverage d</th>
-                        <th>Lag s</th>
-                    </tr>
+                    <tr><th>Frame</th><th>Rows</th><th>Oldest</th><th>Latest</th><th>Age (s)</th></tr>
                 </thead>
                 <tbody>
-                    {% for row in data.readiness %}
+                    {% for row in data.frame_stats %}
                     <tr>
                         <td>{{ row.timeframe }}</td>
                         <td>{{ row.row_count|fmt_int }}</td>
                         <td>{{ row.earliest_open_time|fmt_dt }}</td>
                         <td>{{ row.latest_open_time|fmt_dt }}</td>
-                        <td>{{ row.coverage_days|default('-', true) }}</td>
-                        <td>{{ row.latest_age_seconds|default('-', true) }}</td>
+                        <td>{{ row.age_seconds|fmt_int }}</td>
                     </tr>
+                    {% else %}
+                    <tr><td colspan="5" class="empty-state">No frame stats found.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
     </article>
+
     <article class="panel-card">
-        <div class="card-head"><span class="eyebrow">Gap summary</span></div>
+        <div class="card-head"><span class="eyebrow">Recent ingestion events</span></div>
         <div class="table-wrap">
             <table>
                 <thead>
-                    <tr>
-                        <th>TF</th>
-                        <th>Status</th>
-                        <th>Total</th>
-                    </tr>
+                    <tr><th>Time</th><th>Frame</th><th>Event</th><th>Bars added</th><th>Mode</th></tr>
                 </thead>
                 <tbody>
-                    {% for row in data.gap_summary %}
+                    {% for row in data.ingestion_events %}
                     <tr>
+                        <td>{{ row.event_time|fmt_dt }}</td>
                         <td>{{ row.timeframe }}</td>
-                        <td><span class="status-pill {{ 'ok' if row.gap_status == 'tolerated_broker_gap' else 'danger' }}">{{ row.gap_status }}</span></td>
-                        <td>{{ row.total|fmt_int }}</td>
+                        <td>{{ row.event_type }}</td>
+                        <td>{{ row.bars_added|fmt_int }}</td>
+                        <td><span class="status-pill {{ 'ok' if row.mode == 'live' else 'warn' }}">{{ row.mode }}</span></td>
                     </tr>
                     {% else %}
-                    <tr><td colspan="3" class="empty-state">No gap summary rows yet.</td></tr>
+                    <tr><td colspan="5" class="empty-state">No ingestion events found.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
@@ -144,42 +112,8 @@
     </article>
 </section>
 
-<section class="panel-card">
-    <div class="card-head"><span class="eyebrow">Recent gap audits</span></div>
-    <div class="table-wrap tall">
-        <table>
-            <thead>
-                <tr>
-                    <th>TF</th>
-                    <th>Status</th>
-                    <th>Kind</th>
-                    <th>Start</th>
-                    <th>End</th>
-                    <th>Seconds</th>
-                    <th>Support</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for row in data.gaps %}
-                <tr>
-                    <td>{{ row.timeframe }}</td>
-                    <td><span class="status-pill {{ 'ok' if row.gap_status == 'tolerated_broker_gap' else 'danger' }}">{{ row.gap_status }}</span></td>
-                    <td>{{ row.gap_kind }}</td>
-                    <td>{{ row.start_open_time|fmt_dt }}</td>
-                    <td>{{ row.end_open_time|fmt_dt }}</td>
-                    <td>{{ row.gap_seconds|fmt_int }}</td>
-                    <td>{{ row.supported_by or '-' }}</td>
-                </tr>
-                {% else %}
-                <tr><td colspan="7" class="empty-state">No gap audits found.</td></tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-</section>
 {% endblock %}
 {% block scripts %}
-<script type="application/json" data-chart-for="warehouse-coverage">{{ data.charts.coverage|tojson }}</script>
-<script type="application/json" data-chart-for="warehouse-freshness">{{ data.charts.freshness|tojson }}</script>
-<script type="application/json" data-chart-for="warehouse-gaps">{{ data.charts.gaps|tojson }}</script>
+<script type="application/json" data-chart-for="warehouse-rows">{{ data.charts.rows|tojson }}</script>
+<script type="application/json" data-chart-for="warehouse-age">{{ data.charts.age|tojson }}</script>
 {% endblock %}
