@@ -1085,7 +1085,7 @@ class DashboardQueryService:
                 LEFT JOIN strategy_models sm ON sm.model_id = sp.model_id
                 LEFT JOIN instruments i ON i.instrument_id = sp.instrument_id
                 WHERE s.strategy_code = $1 AND (i.symbol = $2 OR i.symbol IS NULL)
-                ORDER BY COALESCE(sp.exit_time, sp.entry_time, sp.updated_at) DESC
+                ORDER BY sp.entry_time DESC NULLS LAST, sp.updated_at DESC NULLS LAST
                 LIMIT 40
                 """,
                 self.settings.strategy_code,
