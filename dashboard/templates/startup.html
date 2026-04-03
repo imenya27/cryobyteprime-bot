@@ -88,6 +88,27 @@
     </article>
 </section>
 
+{% if current_user %}
+<section class="admin-actions">
+    <div class="admin-actions-head">
+        <div>
+            <span class="eyebrow">Admin actions</span>
+            <h3>Replay control</h3>
+        </div>
+        <div class="admin-actions-meta">Trigger historical replay on demand.</div>
+    </div>
+    <div class="admin-actions-grid">
+        <button
+            class="primary-btn"
+            data-admin-action="replay"
+            data-confirm="Trigger historical replay now?"
+        >
+            Run historical replay
+        </button>
+    </div>
+</section>
+{% endif %}
+
 <section class="panel-grid panel-grid-2">
     <article class="panel-card chart-card">
         <div class="card-head"><span class="eyebrow">Gap resolution mix</span></div>

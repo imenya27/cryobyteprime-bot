@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from datetime import datetime, timezone
 
 from backtest.engine import BacktestResult
@@ -34,11 +35,10 @@ class BacktestReport:
 
         best = max(trades, key=lambda t: t.pnl, default=None)
         worst = min(trades, key=lambda t: t.pnl, default=None)
-        avg_rr = (
-            sum(t.signal.rr_ratio for t in trades) / len(trades)
-            if trades
-            else 0.0
-        )
+        rr_values = [t.signal.rr_ratio for t in trades]
+        avg_rr = (sum(rr_values) / len(rr_values)) if rr_values else 0.0
+        max_rr = max(rr_values) if rr_values else 0.0
+        min_rr = min(rr_values) if rr_values else 0.0
 
         report = "\n".join(
             [
@@ -55,6 +55,8 @@ class BacktestReport:
                 f"║ Best Trade     : ${best.pnl:>10.2f}                          ║" if best else "║ Best Trade     : $0.00                                 ║",
                 f"║ Worst Trade    : ${worst.pnl:>10.2f}                          ║" if worst else "║ Worst Trade    : $0.00                                 ║",
                 f"║ Avg RR         : {avg_rr:>6.2f}:1                            ║",
+                f"║ Max RR         : {max_rr:>6.2f}:1                            ║",
+                f"║ Min RR         : {min_rr:>6.2f}:1                            ║",
                 "╠══════════════════════════════════════════════════════╣",
                 f"║ Iterations     : {result.diagnostics.get('iterations_total', 0):<37}║",
                 f"║ Windows Ready  : {result.diagnostics.get('iterations_with_windows', 0):<37}║",
@@ -79,7 +81,22 @@ class BacktestReport:
         vbt_summary = build_vectorbt_summary(result)
         full_report = report if not vbt_summary else f"{report}\n{vbt_summary}"
 
-        print(full_report)
+        try:
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+            print(full_report)
+        except UnicodeEncodeError:
+            fallback = (
+                full_report.replace("╔", "+")
+                .replace("╗", "+")
+                .replace("╚", "+")
+                .replace("╝", "+")
+                .replace("╠", "+")
+                .replace("╣", "+")
+                .replace("═", "-")
+                .replace("║", "|")
+            )
+            print(fallback)
         os.makedirs(LOG_DIR, exist_ok=True)
         report_path = os.path.join(LOG_DIR, "backtest_report.txt")
         with open(report_path, "w", encoding="utf-8") as handle:

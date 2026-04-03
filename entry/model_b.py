@@ -8,11 +8,19 @@ from analysis.imbalance import FVGDetector
 from analysis.liquidity import LiquidityMapper, LiquidityPool
 from analysis.order_blocks import OrderBlockDetector
 from analysis.sweep_detector import SweepEvent
+from analysis.volume_delta import compute_volume_delta
+from analysis.vwap import compute_vwap
 from config import (
     CHOCH_WINDOW_MAX,
     CHOCH_WINDOW_MIN,
     ENABLE_NUMBA_ACCELERATION,
     MODEL_B_MAX_RISK,
+    SYMBOL,
+    VOLUME_DELTA_FILTER_ENABLED,
+    VOLUME_DELTA_LOOKBACK,
+    VOLUME_DELTA_MIN_RATIO,
+    VWAP_FILTER_ENABLED,
+    VWAP_LOOKBACK,
 )
 from entry.signal import TradeSignal
 from risk.position_sizer import calculate_lot_size
@@ -129,26 +137,29 @@ class ModelBEngine:
         )
         if sweep_index is None:
             return None
+        highs = [c.high for c in ltf_candles]
+        lows = [c.low for c in ltf_candles]
+        closes = [c.close for c in ltf_candles]
         start = sweep_index + CHOCH_WINDOW_MIN
         end = min(len(ltf_candles) - 1, sweep_index + CHOCH_WINDOW_MAX)
         if start >= len(ltf_candles):
             return None
-        pre_window = ltf_candles[max(0, sweep_index - 10) : sweep_index + 1]
-        ref_high = max((c.high for c in pre_window), default=ltf_candles[sweep_index].high)
-        ref_low = min((c.low for c in pre_window), default=ltf_candles[sweep_index].low)
+        pre_start = max(0, sweep_index - 10)
+        ref_high = max(highs[pre_start : sweep_index + 1])
+        ref_low = min(lows[pre_start : sweep_index + 1])
         for i in range(start, end + 1):
-            recent = ltf_candles[max(0, i - 5) : i]
-            if not recent:
+            recent_start = max(0, i - 5)
+            if recent_start >= i:
                 continue
             if direction == "BUY":
-                if ltf_candles[i].close > max(c.high for c in recent):
+                if closes[i] > max(highs[recent_start:i]):
                     return i
-                if ltf_candles[i].close > ref_high:
+                if closes[i] > ref_high:
                     return i
             else:
-                if ltf_candles[i].close < min(c.low for c in recent):
+                if closes[i] < min(lows[recent_start:i]):
                     return i
-                if ltf_candles[i].close < ref_low:
+                if closes[i] < ref_low:
                     return i
         return None
 
@@ -234,6 +245,22 @@ class ModelBEngine:
         else:
             return None, "no_fvg_or_ob"
 
+        if VWAP_FILTER_ENABLED:
+            vwap = compute_vwap(mtf_candles, lookback=VWAP_LOOKBACK)
+            if vwap is None:
+                return None, "vwap_unavailable"
+            if direction == "BUY" and entry_price < vwap:
+                return None, "vwap_below_entry"
+            if direction == "SELL" and entry_price > vwap:
+                return None, "vwap_above_entry"
+
+        if VOLUME_DELTA_FILTER_ENABLED:
+            _, ratio = compute_volume_delta(ltf_candles, lookback=VOLUME_DELTA_LOOKBACK)
+            if direction == "BUY" and ratio < VOLUME_DELTA_MIN_RATIO:
+                return None, "volume_delta_low"
+            if direction == "SELL" and ratio > -VOLUME_DELTA_MIN_RATIO:
+                return None, "volume_delta_low"
+
         stop_loss = compute_sl_model_b(sweep_event, direction)
         irl, erl = cls._target_context(entry_price, direction, mtf_candles)
         tp1, tp2, tp3, tp4 = compute_tp_levels(entry_price, direction, irl, erl)
@@ -280,6 +307,7 @@ class ModelBEngine:
             pool=sweep_event.pool,
             fvg=nearest_fvg,
             ob=chosen_ob,
+            symbol=SYMBOL,
         )
         if signal.validate():
             return signal, "ok"

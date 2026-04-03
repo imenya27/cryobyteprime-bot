@@ -427,6 +427,78 @@ body::after {
     transform: translateY(-1px);
 }
 
+.admin-actions {
+    padding: 18px 20px;
+    border-radius: 18px;
+    border: 1px solid var(--border);
+    background: rgba(11, 12, 20, 0.72);
+    display: grid;
+    gap: 16px;
+    margin-bottom: 18px;
+}
+
+.admin-actions-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+}
+
+.admin-actions-meta {
+    font-size: 0.75rem;
+    color: var(--muted);
+    font-family: var(--mono);
+}
+
+.admin-actions-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+}
+
+.admin-actions-inline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-family: var(--mono);
+}
+
+.admin-actions-inline select {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    padding: 6px 10px;
+    color: var(--text);
+}
+
+.toast-container {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    z-index: 999;
+}
+
+.toast {
+    min-width: 240px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    font-size: 0.85rem;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(12, 12, 24, 0.92);
+    color: var(--text);
+    box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+}
+
+.toast.success { border-color: rgba(77, 214, 194, 0.4); }
+.toast.error { border-color: rgba(255, 124, 92, 0.5); }
+.toast.info { border-color: rgba(124, 92, 252, 0.5); }
+
 /* ═══════════════════════════════════════════════════════════
    MAIN PANEL
 ═══════════════════════════════════════════════════════════ */
@@ -978,6 +1050,23 @@ tbody tr:hover td {
     width: 100% !important;
     height: 180px !important;
     margin-top: 10px;
+}
+
+.chart-card {
+    position: relative;
+}
+
+.chart-empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    font-size: 0.72rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    pointer-events: none;
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -2062,7 +2151,24 @@ tbody tr:hover td {
 @media (max-width: 480px) {
     .auth-page { padding: 16px; }
     .auth-form-panel { padding: 28px 20px; }
-    .auth-2fa-code-row { gap: 5px; }
+.auth-2fa-code-row { gap: 5px; }
+
+.alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-radius: 12px;
+  margin-bottom: 16px;
+  font-size: 0.9rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.alert.danger {
+  background: rgba(255, 124, 92, 0.08);
+  border-color: rgba(255, 124, 92, 0.35);
+}
     .auth-2fa-digit { width: 40px; height: 50px; font-size: 1.3rem; }
     .unauth-card { padding: 32px 24px; }
 }

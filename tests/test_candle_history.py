@@ -175,3 +175,23 @@ def test_classify_tolerated_segments_accepts_storage_boundary_rollover() -> None
     assert tolerated[0]["timeframe"] == "D"
     assert tolerated[0]["tolerance_reason"] == "rolling_window_forward_shift"
     assert blocking == []
+
+
+def test_history_missing_segments_flags_edge_gaps() -> None:
+    df = pd.DataFrame(
+        {
+            "epoch": [1200, 1260, 1320],
+            "open": [1, 1, 1],
+            "high": [2, 2, 2],
+            "low": [0.5, 0.5, 0.5],
+            "close": [1.5, 1.5, 1.5],
+        }
+    )
+    segments = history_missing_segments(
+        df,
+        "M1",
+        start_epoch_s=1000,
+        end_epoch_s=1500,
+    )
+    assert any(seg.kind == "leading" for seg in segments)
+    assert any(seg.kind == "trailing" for seg in segments)

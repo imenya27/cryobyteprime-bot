@@ -92,6 +92,11 @@ class RedisClient:
         Blueprint Section 9.1 Step 2: halt if Redis is unreachable.
         Retries 3x with exponential backoff before raising ConnectionError.
         """
+        if self._client is not None:
+            try:
+                await self._client.aclose()
+            except Exception:
+                pass
         for attempt in range(1, 4):
             try:
                 self._client = aioredis.from_url(

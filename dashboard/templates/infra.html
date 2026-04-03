@@ -1,6 +1,13 @@
 {% extends "base.html" %}
 {% block content %}
 
+{% if data.integrity.gap_integrity.unresolved_gap_audits|int > 0 %}
+<section class="alert danger">
+    <strong>Unresolved gaps require attention.</strong>
+    <span>{{ data.integrity.gap_integrity.unresolved_gap_audits|fmt_int }} unresolved gap audits are active.</span>
+</section>
+{% endif %}
+
 <section class="hero-grid infra-hero-grid">
     <article class="hero-card large">
         <div class="card-head">
@@ -41,6 +48,27 @@
         <p>Latest offset update age is {{ data.persistence.summary.latest_offset_age_seconds|default('—', true) }} seconds.</p>
     </article>
 </section>
+
+{% if current_user %}
+<section class="admin-actions">
+    <div class="admin-actions-head">
+        <div>
+            <span class="eyebrow">Admin actions</span>
+            <h3>Integrity audit</h3>
+        </div>
+        <div class="admin-actions-meta">Refresh integrity audit signals.</div>
+    </div>
+    <div class="admin-actions-grid">
+        <button
+            class="primary-btn"
+            data-admin-action="audit_integrity"
+            data-confirm="Run integrity audit now?"
+        >
+            Run integrity audit
+        </button>
+    </div>
+</section>
+{% endif %}
 
 <section class="metric-grid">
     <article class="metric-card">

@@ -43,7 +43,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 
 import numpy as np
 try:
@@ -115,6 +115,9 @@ if structlog is None:
 else:
     log = structlog.get_logger()
 
+if TYPE_CHECKING:
+    from src.persistence.emit_event import EventEmitter
+
 # â”€â”€ State constants â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 SCANNING        = "SCANNING"
@@ -173,12 +176,13 @@ class BaseStateMachine:
     asyncio.Lock prevents concurrent writes from M15 and M5 close events.
     """
 
-    def __init__(self, redis_client, config: dict):
+    def __init__(self, redis_client, config: dict, emitter: "EventEmitter | None" = None):
         self._rc     = redis_client
         self._config = config
         self._lock   = asyncio.Lock()
         self._log    = log.bind(component="base_sm")
         self._setup  = ActiveSetup()
+        self._emitter = emitter
 
         r = config.get("risk", {})
         s = config.get("strategy", {})
@@ -193,6 +197,45 @@ class BaseStateMachine:
         self._atr_buf        = s.get("atr_buffer_mult", 0.5)
         self._zone_react     = s.get("zone_reaction_candles", 2)
         self._eq_threshold   = s.get("equal_hl_threshold", 0.001)
+
+    @staticmethod
+    def _bias_to_int(value: Optional[str]) -> int:
+        if value is None:
+            return 0
+        v = str(value).upper()
+        if v in ("BULL", "BULLISH", "LONG"):
+            return 1
+        if v in ("BEAR", "BEARISH", "SHORT"):
+            return -1
+        return 0
+
+    async def _get_h1_bias(self) -> Optional[str]:
+        bias = None
+        try:
+            bias = await self._rc.get("htf:bias_1h")
+        except Exception:
+            bias = None
+        if bias:
+            return str(bias)
+        try:
+            bias = await self._rc.get("agent:bias_h1")
+        except Exception:
+            bias = None
+        return str(bias) if bias else None
+
+    async def _enforce_h1_master_bias(self, current_state: str) -> bool:
+        h1_bias = await self._get_h1_bias()
+        h1_bias_int = self._bias_to_int(h1_bias)
+        if h1_bias_int == 0:
+            if current_state != SCANNING:
+                await self._reset_to_scanning(current_state, "H1_BIAS_NEUTRAL")
+            return False
+        if self._setup.bias:
+            setup_int = self._bias_to_int(self._setup.bias)
+            if setup_int != 0 and setup_int != h1_bias_int:
+                await self._reset_to_scanning(current_state, "H1_BIAS_MISMATCH")
+                return False
+        return True
 
     # â”€â”€ State persistence â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -210,6 +253,99 @@ class BaseStateMachine:
 
     async def _set_state(self, s: str) -> None:
         await self._rc.set("state:machine", s)
+
+    async def _emit_state_transition(self, from_s: str, to_s: str, reason: str) -> None:
+        if self._emitter is None:
+            return
+        try:
+            await self._emitter.emit_state_transition(from_s, to_s, reason)
+        except Exception as exc:  # pragma: no cover - telemetry only
+            self._log.warning(
+                "event_emit_failed",
+                event_type="state_transition",
+                error=str(exc),
+            )
+
+    async def _emit_sweep_confirmed(self, level: float, direction: str, epoch: int) -> None:
+        if self._emitter is None:
+            return
+        try:
+            await self._emitter.emit_sweep(
+                level=level,
+                direction=direction,
+                epoch=epoch,
+                accum_high=float(self._setup.zone_top or 0.0),
+                accum_low=float(self._setup.zone_bottom or 0.0),
+            )
+        except Exception as exc:  # pragma: no cover - telemetry only
+            self._log.warning(
+                "event_emit_failed",
+                event_type="sweep_confirmed",
+                error=str(exc),
+            )
+
+    async def _emit_choch_confirmed(self, close: float, direction: str, epoch: int) -> None:
+        if self._emitter is None:
+            return
+        try:
+            await self._emitter.emit_choch(
+                close=close,
+                direction=direction,
+                epoch=epoch,
+                sweep_extreme=float(self._setup.sweep_extreme or 0.0),
+            )
+        except Exception as exc:  # pragma: no cover - telemetry only
+            self._log.warning(
+                "event_emit_failed",
+                event_type="choch_confirmed",
+                error=str(exc),
+            )
+
+    async def _emit_circuit_breaker(self, trigger: str, value: float) -> None:
+        if self._emitter is None:
+            return
+        try:
+            await self._emitter.emit_circuit_breaker(trigger=trigger, value=value)
+        except Exception as exc:  # pragma: no cover - telemetry only
+            self._log.warning(
+                "event_emit_failed",
+                event_type="circuit_breaker",
+                error=str(exc),
+            )
+
+    async def _emit_invalidation(self, state: str, reason: str, epoch: int) -> None:
+        if self._emitter is None:
+            return
+        try:
+            await self._emitter.emit_invalidation(state=state, reason=reason, epoch=epoch)
+        except Exception as exc:  # pragma: no cover - telemetry only
+            self._log.warning(
+                "event_emit_failed",
+                event_type="invalidation",
+                error=str(exc),
+            )
+
+    async def _emit_trade_closed(self, reason: str, epoch: int) -> None:
+        if self._emitter is None:
+            return
+        payload = {
+            "reason": reason,
+            "epoch": epoch,
+            "direction": self._setup.bias,
+            "entry": self._setup.entry_price,
+            "stop_loss": self._setup.stop_loss,
+            "take_profit": self._setup.take_profit,
+            "rr": self._setup.risk_reward,
+            "entry_type": self._setup.entry_type,
+        }
+        try:
+            await self._emitter.emit("trade_closed", payload)
+        except Exception as exc:  # pragma: no cover - telemetry only
+            self._log.warning(
+                "event_emit_failed",
+                event_type="trade_closed",
+                error=str(exc),
+            )
 
     # â”€â”€ Tick handler â€” batch_scan_zone_touches â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -266,11 +402,15 @@ class BaseStateMachine:
             if state in (EMERGENCY_HALT, PAUSED_DRAWDOWN):
                 return
 
+            if not await self._enforce_h1_master_bias(state):
+                return
+
             # Circuit breaker â€” all states
             daily_raw  = await self._rc.get("risk:daily_loss")
             daily_loss = float(daily_raw) if daily_raw else 0.0
             cb, reason = check_daily_circuit_breaker(daily_loss, self._daily_limit)
             if cb and state != HALTED_DAILY:
+                await self._emit_circuit_breaker("daily_loss", daily_loss)
                 await self._transition(state, HALTED_DAILY, reason)
                 return
 
@@ -284,6 +424,7 @@ class BaseStateMachine:
             balance = float(bal_raw) if bal_raw else 10000.0
             mdd, reason = check_max_drawdown_pause(balance, hwm, self._max_dd)
             if mdd and state != PAUSED_DRAWDOWN:
+                await self._emit_circuit_breaker("max_drawdown", balance)
                 await self._transition(state, PAUSED_DRAWDOWN, reason)
                 return
 
@@ -328,6 +469,13 @@ class BaseStateMachine:
 
         bias = clf_m15.state.bias
         if bias == 0:
+            return
+
+        h1_bias = await self._get_h1_bias()
+        h1_bias_int = self._bias_to_int(h1_bias)
+        if h1_bias_int == 0:
+            return
+        if h1_bias_int != bias:
             return
 
         # Need at least last_sh and last_sl for swing range
@@ -525,6 +673,12 @@ class BaseStateMachine:
             "candles_elapsed":  0,
             "quality":          self._setup.liquidity_quality,
         }))
+
+        await self._emit_sweep_confirmed(
+            level=sweep_level,
+            direction=self._setup.bias,
+            epoch=int(candle.get("epoch", 0) or 0),
+        )
 
         await self._transition(AWAITING_SWEEP, AWAITING_ENTRY, (
             f"sweep confirmed: level={sweep_level:.4f} "
@@ -952,6 +1106,12 @@ class BaseStateMachine:
             note="Phase 7 will execute the order - decision logged now",
         )
 
+        await self._emit_choch_confirmed(
+            close=float(self._setup.choch_close),
+            direction=self._setup.bias,
+            epoch=int(candle.get("epoch", 0) or 0),
+        )
+
         await self._transition(AWAITING_ENTRY, IN_TRADE, (
             f"{self._setup.entry_type}: {self._setup.bias} entry={entry_price:.4f} "
             f"SL={stop_loss:.4f} TP({self._setup.draw_type})={draw_level:.4f} "
@@ -1060,9 +1220,15 @@ class BaseStateMachine:
         await self._set_state(to_s)
         self._log.info("base_state_transition",
                        from_state=from_s, to_state=to_s, reason=reason)
+        await self._emit_state_transition(from_s, to_s, reason)
 
     async def _reset_to_scanning(self, from_s: str, reason: str) -> None:
         """Clear all setup context and return to SCANNING."""
+        epoch = int(time.time())
+        if from_s == IN_TRADE:
+            await self._emit_trade_closed(reason=reason, epoch=epoch)
+        else:
+            await self._emit_invalidation(state=from_s, reason=reason, epoch=epoch)
         self._setup = ActiveSetup()
         # Clear Redis context keys
         for key in [

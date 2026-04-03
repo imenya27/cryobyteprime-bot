@@ -208,3 +208,24 @@ async def test_historical_replay_can_persist_detector_records_when_enabled(monke
     assert summary["persisted_detector_records"] == 2
     assert len(pg.detector_calls) == 2
     assert pg.watermark_calls[0]["details"]["persisted_detector_records"] == 2
+
+
+@pytest.mark.asyncio
+async def test_historical_replay_skips_when_watermark_current(monkeypatch) -> None:
+    class _WatermarkPg(_FakePg):
+        async def get_replay_watermark(self, **kwargs):
+            return {"last_replayed_ms": 5_000}
+
+    monkeypatch.setattr(replay_service, "BacktestEngine", _FakeEngine)
+    pg = _WatermarkPg()
+
+    summary = await replay_service.run_historical_replay_once(
+        pg,
+        symbol="R_75",
+        strategy_code="main_strategy_live",
+        required_timeframes=("H1", "M15", "M1"),
+        initial_balance=10_000.0,
+    )
+
+    assert summary["status"] == "ready"
+    assert summary["reason"] == "watermark_current"

@@ -157,12 +157,17 @@ async def run() -> None:
             except Exception as exc:
                 log.warning("pg_writer_xread_failed", error=str(exc))
                 await asyncio.sleep(1)
+                try:
+                    await rc.connect()
+                except Exception as reconnect_exc:
+                    log.warning("pg_writer_redis_reconnect_failed", error=str(reconnect_exc))
                 continue
 
             if not messages:
                 continue
 
             for received_stream, entries in messages:
+                event_batch: list[dict[str, Any]] = []
                 for msg_id, fields in entries:
                     payload_raw = fields.get("payload", "{}")
                     try:
@@ -183,16 +188,30 @@ async def run() -> None:
                         "ts_ms": event_ts_ms,
                         "redis_msg_id": msg_id,
                     }
-                    await pg.persist_event(
-                        event_id=event_id,
-                        event_type=event_type,
-                        payload=envelope,
-                        event_ts_ms=event_ts_ms,
-                        stream_name=received_stream,
-                        source="redis_stream",
-                        redis_msg_id=msg_id,
+                    event_batch.append(
+                        {
+                            "event_id": event_id,
+                            "event_type": event_type,
+                            "payload": envelope,
+                            "event_ts_ms": event_ts_ms,
+                            "stream_name": received_stream,
+                            "source": "redis_stream",
+                            "redis_msg_id": msg_id,
+                        }
                     )
                     last_id = msg_id
+
+                if event_batch:
+                    try:
+                        await pg.persist_event_batch(event_batch)
+                    except Exception as exc:
+                        log.warning("pg_writer_persist_failed", error=str(exc))
+                        try:
+                            await pg.close()
+                            await pg.connect()
+                        except Exception as reconnect_exc:
+                            log.warning("pg_writer_postgres_reconnect_failed", error=str(reconnect_exc))
+                        continue
 
             await pg.set_consumer_offset(
                 consumer_name=consumer_name,

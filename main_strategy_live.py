@@ -39,7 +39,7 @@ from analysis.draw_on_liquidity import DOLAnalyzer
 from analysis.imbalance import FVGDetector
 from analysis.liquidity import LiquidityMapper, LiquidityPool
 from analysis.order_blocks import OrderBlockDetector
-from analysis.structure import StructureAnalyzer
+from analysis.structure import StructureAnalyzer, TrendBias
 from analysis.sweep_detector import SweepDetector, SweepEvent
 from config import (
     BACKTEST_LOOKBACKS,
@@ -944,11 +944,20 @@ class LiveStrategyDetector:
             },
         )
 
-    async def _manage_open_trades(self, mtf_clock: Candle) -> None:
+    async def _manage_open_trades(
+        self,
+        mtf_clock: Candle,
+        ltf_candles: list[Candle] | None = None,
+    ) -> None:
         survivors: list[tuple[TradeSignal, int]] = []
         for signal, opened_ts in self.open_trades:
+            action = None
+
             stop_hit = self.trade_manager.has_stop_loss_hit(signal, mtf_clock)
             tp4_hit = self.trade_manager.has_tp4_hit(signal, mtf_clock)
+            tp3_hit = self.trade_manager.has_tp3_hit(signal, mtf_clock)
+            tp2_hit = self.trade_manager.has_tp2_hit(signal, mtf_clock)
+            tp1_hit = self.trade_manager.has_tp1_hit(signal, mtf_clock)
 
             if stop_hit:
                 signal.status = "STOPPED"
@@ -965,6 +974,15 @@ class LiveStrategyDetector:
                 )
                 continue
 
+            if tp1_hit and signal.status == "ACTIVE":
+                action = self.trade_manager.on_tp1_hit(signal)
+
+            if tp2_hit and signal.status in {"ACTIVE", "TP1_HIT"}:
+                action = self.trade_manager.on_tp2_hit(signal, ltf_candles or [])
+
+            if tp3_hit and signal.status in {"ACTIVE", "TP1_HIT", "TP2_HIT"}:
+                action = self.trade_manager.on_tp3_hit(signal)
+
             if tp4_hit:
                 self.trade_manager.on_tp4_hit(signal)
                 contract_id = self.execution.contract_for_signal(signal.signal_id)
@@ -979,6 +997,20 @@ class LiveStrategyDetector:
                     contract_id=contract_id,
                 )
                 continue
+
+            if action is not None:
+                if action.new_sl is not None:
+                    signal.stop_loss = float(action.new_sl)
+                contract_id = self.execution.contract_for_signal(signal.signal_id)
+                if self.execution.enabled and contract_id and self.execution.client is not None:
+                    await OrderExecutor.execute_trade_action(action, contract_id, self.execution.client)
+
+            if ltf_candles and signal.status in {"TP2_HIT", "TP3_HIT"}:
+                trailing = self.trade_manager.trailing_tp_update(signal, ltf_candles)
+                if trailing is not None:
+                    contract_id = self.execution.contract_for_signal(signal.signal_id)
+                    if self.execution.enabled and contract_id and self.execution.client is not None:
+                        await OrderExecutor.execute_trade_action(trailing, contract_id, self.execution.client)
 
             survivors.append((signal, opened_ts))
 
@@ -1128,14 +1160,6 @@ class LiveStrategyDetector:
         self.diagnostics["m15_closes_seen"] += 1
         self.m15_iterations += 1
         mtf_clock = mtf_all[-1]
-
-        # Trade lifecycle checks happen every M15 close (intrabar-aware by wick).
-        await self._manage_open_trades(mtf_clock)
-
-        if self.m15_iterations % self.m15_stride != 0:
-            await self._store_runtime_snapshot()
-            return
-
         timestamp = mtf_clock.timestamp
         timestamp_index = DataAligner.build_timestamp_index(candles_by_tf)
         aligned = DataAligner.align_all_timeframes(
@@ -1144,10 +1168,18 @@ class LiveStrategyDetector:
             lookbacks=BACKTEST_LOOKBACKS,
             timestamp_index=timestamp_index,
         )
+        ltf_for_trades = aligned.get("M1", [])
+
+        # Trade lifecycle checks happen every M15 close (intrabar-aware by wick).
+        await self._manage_open_trades(mtf_clock, ltf_for_trades)
+
+        if self.m15_iterations % self.m15_stride != 0:
+            await self._store_runtime_snapshot()
+            return
 
         htf = aligned.get("H1", [])
         mtf = aligned.get("M15", [])
-        ltf = aligned.get("M1", [])
+        ltf = ltf_for_trades
         if len(htf) < 10 or len(mtf) < 10 or len(ltf) < 10:
             return
         self.diagnostics["iterations_with_windows"] += 1
@@ -1158,7 +1190,16 @@ class LiveStrategyDetector:
         )
         swings = sorted(swings, key=lambda s: s.index)
         bias = StructureAnalyzer.classify_structure(swings)
+
+        mtf_swings = (
+            StructureAnalyzer.detect_swing_highs(mtf, lookback=3)
+            + StructureAnalyzer.detect_swing_lows(mtf, lookback=3)
+        )
+        mtf_swings = sorted(mtf_swings, key=lambda s: s.index)
+        m15_bias = StructureAnalyzer.classify_structure(mtf_swings)
         try:
+            await self.rc.set_htf_bias("1h", bias.value)
+            await self.rc.set_htf_bias("15m", m15_bias.value)
             await self.rc.set("agent:bias_h1", bias.value)
         except Exception as exc:
             self.log.warning("bias_redis_write_failed", error=str(exc))
@@ -1173,6 +1214,34 @@ class LiveStrategyDetector:
                 "swing_count": len(swings),
             },
         )
+        await self._persist_detector_event(
+            detector_code="structure",
+            timeframe="M15",
+            observation_type="bias_snapshot",
+            observation_key=f"m15_bias:{timestamp}",
+            observed_time_ms=timestamp,
+            payload={
+                "bias": m15_bias.value,
+                "swing_count": len(mtf_swings),
+            },
+        )
+
+        if bias == TrendBias.RANGING:
+            self.log.info("bias_gate_blocked", timeframe="H1", bias=bias.value)
+            await self._store_runtime_snapshot()
+            return
+        if m15_bias == TrendBias.RANGING:
+            self.log.info("bias_gate_blocked", timeframe="M15", bias=m15_bias.value)
+            await self._store_runtime_snapshot()
+            return
+        if m15_bias != bias:
+            self.log.info(
+                "bias_gate_mismatch",
+                h1_bias=bias.value,
+                m15_bias=m15_bias.value,
+            )
+            await self._store_runtime_snapshot()
+            return
 
         mapper = LiquidityMapper()
         bsl = mapper.map_bsl_pools(mtf)

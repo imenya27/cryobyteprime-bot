@@ -35,6 +35,102 @@
     font: { family: "'JetBrains Mono', monospace", size: 11 },
   };
 
+  function getCsrfToken() {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.getAttribute('content') : '';
+  }
+
+  function showToast(message, level = 'info') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const toast = document.createElement('div');
+    toast.className = `toast ${level}`;
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateY(8px)';
+      setTimeout(() => toast.remove(), 300);
+    }, 3200);
+  }
+
+  function updateKillSwitchButton(btn, enabled) {
+    if (!btn) return;
+    btn.dataset.killSwitch = enabled ? 'on' : 'off';
+    btn.textContent = `Kill switch: ${enabled ? 'ON' : 'OFF'}`;
+  }
+
+  function initAdminActions(scope) {
+    const buttons = Array.from(scope.querySelectorAll('[data-admin-action]'));
+    if (!buttons.length) return;
+    buttons.forEach((btn) => {
+      if (btn.dataset.adminBound === '1') return;
+      btn.dataset.adminBound = '1';
+      btn.addEventListener('click', async (event) => {
+        event.preventDefault();
+        const action = btn.dataset.adminAction;
+        if (!action) return;
+
+        const confirmMessage = btn.dataset.confirm;
+        if (confirmMessage && !window.confirm(confirmMessage)) {
+          return;
+        }
+
+        let payload = {};
+        if (action === 'kill_switch') {
+          const isOn = btn.dataset.killSwitch === 'on';
+          payload = { enabled: !isOn };
+        }
+        if (action === 'refresh_candles') {
+          const selectId = btn.dataset.timeframeSelect;
+          const selectEl = selectId ? document.getElementById(selectId) : null;
+          const timeframe = selectEl ? selectEl.value : null;
+          if (!timeframe) {
+            showToast('Select a timeframe first.', 'error');
+            return;
+          }
+          payload = { timeframe };
+        }
+
+        const originalText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Working...';
+        try {
+          const result = await postAdminAction(action, payload);
+          if (action === 'kill_switch' && typeof result.enabled === 'boolean') {
+            updateKillSwitchButton(btn, result.enabled);
+          } else {
+            btn.textContent = originalText;
+          }
+          showToast(result.message || 'Action queued.', 'success');
+        } catch (err) {
+          btn.textContent = originalText;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  async function postAdminAction(action, payload) {
+    const response = await fetch(`/api/admin/${action}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': getCsrfToken(),
+      },
+      body: JSON.stringify(payload || {}),
+      credentials: 'same-origin',
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = data.detail || data.message || `Request failed (${response.status})`;
+      showToast(detail, 'error');
+      throw new Error(detail);
+    }
+    return data;
+  }
+
   function getToggleButtons() {
     return Array.from(document.querySelectorAll(
       '#auto-refresh-toggle, #auto-refresh-toggle-top'
@@ -99,12 +195,29 @@
 
     Chart.defaults.color = CHART_DEFAULTS.color;
     Chart.defaults.font = CHART_DEFAULTS.font;
-    Chart.defaults.plugins.legend.labels.boxWidth = 10;
-    Chart.defaults.plugins.legend.labels.padding = 16;
+    Chart.defaults.plugins.legend.labels.boxWidth = 9;
+    Chart.defaults.plugins.legend.labels.padding = 18;
+    Chart.defaults.plugins.legend.labels.usePointStyle = true;
     Chart.defaults.plugins.legend.labels.color = PALETTE.text;
     Chart.defaults.plugins.legend.position = 'bottom';
 
     window.__r75ChartDefaultsApplied = true;
+  }
+
+  function toggleChartEmptyState(canvas, hasData) {
+    const card = canvas.closest('.chart-card');
+    if (!card) return;
+    let emptyEl = card.querySelector('.chart-empty');
+    if (hasData) {
+      if (emptyEl) emptyEl.remove();
+      return;
+    }
+    if (!emptyEl) {
+      emptyEl = document.createElement('div');
+      emptyEl.className = 'chart-empty';
+      emptyEl.textContent = 'No data yet';
+      card.appendChild(emptyEl);
+    }
   }
 
   function destroyCharts(scope) {
@@ -148,6 +261,21 @@
       } catch {
         return;
       }
+
+      if (!config.data) {
+        config.data = {
+          labels: config.labels || [],
+          datasets: config.datasets || [],
+        };
+      } else {
+        config.data.labels = config.data.labels || config.labels || [];
+        config.data.datasets = config.data.datasets || config.datasets || [];
+      }
+
+      const hasLabels = (config.data.labels || []).length > 0;
+      const hasDatasets = (config.data.datasets || []).length > 0;
+      const hasPoints = (config.data.datasets || []).some((ds) => (ds.data || []).length > 0);
+      toggleChartEmptyState(canvas, hasLabels && hasDatasets && hasPoints);
 
       const existing = chartRegistry.get(canvasId) || Chart.getChart(canvas);
       if (existing) {
@@ -255,6 +383,7 @@
       target.innerHTML = nextTarget.innerHTML;
       initAgeTickers(target);
       initCharts(target);
+      initAdminActions(target);
       return true;
     } catch (err) {
       console.warn('Silent refresh failed, keeping current content.', err);
@@ -323,6 +452,7 @@
   const initialTarget = document.getElementById(REFRESH_TARGET_ID) || document;
   initAgeTickers(initialTarget);
   initCharts(initialTarget);
+  initAdminActions(initialTarget);
 
   const sessionChip = document.getElementById('session-chip');
   const accountDrop = document.getElementById('account-dropdown');

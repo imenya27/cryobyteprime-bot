@@ -17,6 +17,12 @@ os.makedirs(LOG_DIR, exist_ok=True)
 
 def _discover_data_dir() -> str:
     """Pick the best local data directory for the 5-timeframe pipeline."""
+    override = os.getenv("DATA_DIR_OVERRIDE", "").strip()
+    if override:
+        override_path = Path(PROJECT_ROOT) / override
+        if override_path.is_dir():
+            return str(override_path)
+
     root = Path(PROJECT_ROOT)
     candidates = [
         root / "data" / "dev",
@@ -101,7 +107,20 @@ ENABLE_VECTORBT_ANALYTICS = os.getenv("ENABLE_VECTORBT_ANALYTICS", "1").strip() 
 }
 
 
-SYMBOL = "R_75"
+SYMBOL = os.getenv("SYMBOL", "R_75").strip().upper() or "R_75"
 PIP_VALUE = 0.01
 PIP_VALUE_PER_LOT = 1.0
 ACCOUNT_CURRENCY = "USD"
+
+# Optional model filters
+VWAP_FILTER_ENABLED = os.getenv("VWAP_FILTER_ENABLED", "0").strip() in {"1", "true", "True"}
+VWAP_LOOKBACK = max(5, int(os.getenv("VWAP_LOOKBACK", "20")))
+VOLUME_DELTA_FILTER_ENABLED = os.getenv("VOLUME_DELTA_FILTER_ENABLED", "0").strip() in {"1", "true", "True"}
+VOLUME_DELTA_LOOKBACK = max(5, int(os.getenv("VOLUME_DELTA_LOOKBACK", "20")))
+VOLUME_DELTA_MIN_RATIO = float(os.getenv("VOLUME_DELTA_MIN_RATIO", "0.15"))
+
+# Adaptive trailing TP/SL
+TRAILING_TP_ENABLED = os.getenv("TRAILING_TP_ENABLED", "1").strip() not in {"0", "false", "False"}
+TRAILING_TP_ATR_PERIOD = max(5, int(os.getenv("TRAILING_TP_ATR_PERIOD", "14")))
+TRAILING_TP_ATR_MULT = float(os.getenv("TRAILING_TP_ATR_MULT", "1.25"))
+TRAILING_TP_MAX_MULT = float(os.getenv("TRAILING_TP_MAX_MULT", "2.5"))

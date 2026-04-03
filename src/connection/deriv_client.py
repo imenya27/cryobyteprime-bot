@@ -35,7 +35,6 @@ log = structlog.get_logger()
 # ── Constants — from Section 6.2 ─────────────────────────────────────────────
 
 DERIV_WS_URL = "wss://ws.derivws.com/websockets/v3?app_id={app_id}"
-SYMBOL = "R_75"
 
 # Five candle timeframes: 4H, 1H, 15-min, 5-min, 1-min
 # Section 3 Step 3 requires 15-min. Section 6.2 defines the counts.
@@ -88,6 +87,8 @@ class DerivClient:
         self._reconnect_count:  int  = 0
         self._account_info:     dict = {}
         self._is_first_connect: bool = True
+        from src.runtime_symbol import validate_runtime_symbol
+        self.symbol = validate_runtime_symbol(os.getenv("SYMBOL", self.config.get("symbol", "R_75")))
 
     # ── Public interface ──────────────────────────────────────────────────────
 
@@ -262,16 +263,16 @@ class DerivClient:
         """
         # Tick subscription — Section 6.2
         await ws.send(json.dumps({
-            "ticks": SYMBOL,
+            "ticks": self.symbol,
             "subscribe": 1
         }))
-        log.info("subscribed_ticks", symbol=SYMBOL)
+        log.info("subscribed_ticks", symbol=self.symbol)
 
         # Candle subscriptions — Section 6.2
         # Five timeframes: 4H, 1H, 15-min, 5-min, 1-min
         for stream in CANDLE_STREAMS:
             await ws.send(json.dumps({
-                "ticks_history": SYMBOL,
+                "ticks_history": self.symbol,
                 "style":         "candles",
                 "granularity":   stream["granularity"],
                 "count":         stream["count"],
@@ -401,8 +402,15 @@ class DerivClient:
         Railway sends SIGTERM on deployment stop.
         """
         loop = asyncio.get_event_loop()
+        if os.name == "nt":
+            log.warning("shutdown_handlers_unavailable", reason="windows_event_loop")
+            return
 
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, self.stop)
+        try:
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.add_signal_handler(sig, self.stop)
+        except NotImplementedError:
+            log.warning("shutdown_handlers_unavailable", reason="loop_does_not_support_signals")
+            return
 
         log.info("shutdown_handlers_registered", signals=["SIGTERM", "SIGINT"])

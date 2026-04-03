@@ -35,7 +35,7 @@ class OrderExecutor:
             contract_type=contract_type,
             amount=signal.lot_size,
             duration=5,
-            symbol="R_75",
+            symbol=signal.symbol,
         )
         if "error" in result:
             raise ExecutionError(str(result["error"]))
@@ -53,12 +53,17 @@ class OrderExecutor:
         """Apply partial close / management actions."""
         if action.close_pct > 0:
             await client.sell(contract_id=contract_id, price=action.close_pct)
+        if action.new_sl is not None:
+            await client.update_stop_loss(contract_id=contract_id, stop_loss=action.new_sl)
+        if action.new_tp is not None and action.trail_active:
+            await client.update_take_profit(contract_id=contract_id, take_profit=action.new_tp)
         logger.info(
             "execute_trade_action",
             contract_id=contract_id,
             action=action.action_type,
             close_pct=action.close_pct,
             new_sl=action.new_sl,
+            new_tp=action.new_tp,
             trail_active=action.trail_active,
         )
 
@@ -67,4 +72,3 @@ class OrderExecutor:
         """Cancel a pending contract/order."""
         await client.sell(contract_id=contract_id, price=0)
         logger.info("cancel_pending_order", contract_id=contract_id)
-

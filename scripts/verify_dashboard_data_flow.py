@@ -11,12 +11,13 @@ import argparse
 import asyncio
 import json
 import os
+import http.cookiejar
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
-from urllib.request import urlopen
-from urllib.parse import urlparse, urlunparse
+from urllib.request import urlopen, build_opener, HTTPCookieProcessor, Request
+from urllib.parse import urlparse, urlunparse, urlencode
 
 import asyncpg
 from dotenv import dotenv_values
@@ -35,7 +36,10 @@ def _json_safe(value: Any) -> Any:
 
 
 def _is_wsl() -> bool:
-    return "microsoft" in os.uname().release.lower()
+    try:
+        return "microsoft" in os.uname().release.lower()
+    except AttributeError:
+        return False
 
 
 def _wsl_nameserver_host() -> str | None:
@@ -96,9 +100,43 @@ def _load_base_url(raw: str | None) -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def _fetch_json(url: str) -> dict[str, Any]:
-    with urlopen(url, timeout=20) as resp:
+def _fetch_json(url: str, opener=None) -> dict[str, Any]:
+    if opener is None:
+        with urlopen(url, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    with opener.open(url, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _login_if_required(base_url: str):
+    env = dotenv_values(".env")
+    require_auth = str(env.get("DASHBOARD_REQUIRE_AUTH", "false")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if not require_auth:
+        return None
+
+    username = (env.get("DASHBOARD_ADMIN_USERNAME") or "").strip()
+    password = (env.get("DASHBOARD_ADMIN_PASSWORD") or "").strip()
+    if not username or not password:
+        raise RuntimeError("Dashboard auth required but admin credentials are missing in .env")
+
+    jar = http.cookiejar.CookieJar()
+    opener = build_opener(HTTPCookieProcessor(jar))
+    payload = urlencode(
+        {
+            "username": username,
+            "password": password,
+            "next": "/overview",
+        }
+    ).encode("utf-8")
+    req = Request(f"{base_url}/login", data=payload, method="POST")
+    with opener.open(req, timeout=20) as resp:
+        resp.read()
+    return opener
 
 
 async def _connect_postgres(dsn: str) -> asyncpg.Connection:
@@ -116,10 +154,28 @@ async def _collect_db_truth(strategy_code: str, symbol: str) -> dict[str, Any]:
     dsn = (env.get("POSTGRES_URL") or "").strip()
     if not dsn:
         raise RuntimeError("POSTGRES_URL missing in .env")
+    live_mode = str(env.get("LIVE_EXECUTION_MODE") or "").strip().lower()
 
     conn = await _connect_postgres(dsn)
     try:
         truth: dict[str, Any] = {}
+        if live_mode == "execute_live":
+            window_end = await conn.fetchval("SELECT NOW() AT TIME ZONE 'UTC'")
+        else:
+            window_end = await conn.fetchval(
+                """
+                SELECT MAX(event_time) FROM (
+                    SELECT sse.event_time AS event_time
+                    FROM strategy_signal_events sse
+                    UNION ALL
+                    SELECT tle.event_time AS event_time
+                    FROM trade_lifecycle_events tle
+                ) events
+                """
+            )
+            if window_end is None:
+                window_end = await conn.fetchval("SELECT NOW() AT TIME ZONE 'UTC'")
+        truth["window_end"] = window_end
         truth["runtime_snapshot_count"] = int(
             await conn.fetchval(
                 """
@@ -155,10 +211,12 @@ async def _collect_db_truth(strategy_code: str, symbol: str) -> dict[str, Any]:
                 LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
                 WHERE s.strategy_code = $1
                   AND (i.symbol = $2 OR i.symbol IS NULL)
-                  AND sse.event_time >= NOW() - INTERVAL '48 hours'
+                  AND sse.event_time >= $3::timestamptz - INTERVAL '48 hours'
+                  AND sse.event_time <= $3::timestamptz
                 """,
                 strategy_code,
                 symbol,
+                window_end,
             )
         )
         truth["signal_refs_48h"] = int(
@@ -170,10 +228,12 @@ async def _collect_db_truth(strategy_code: str, symbol: str) -> dict[str, Any]:
                 LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
                 WHERE s.strategy_code = $1
                   AND (i.symbol = $2 OR i.symbol IS NULL)
-                  AND sse.event_time >= NOW() - INTERVAL '48 hours'
+                  AND sse.event_time >= $3::timestamptz - INTERVAL '48 hours'
+                  AND sse.event_time <= $3::timestamptz
                 """,
                 strategy_code,
                 symbol,
+                window_end,
             )
         )
         truth["trades_opened_48h"] = int(
@@ -186,10 +246,12 @@ async def _collect_db_truth(strategy_code: str, symbol: str) -> dict[str, Any]:
                 WHERE s.strategy_code = $1
                   AND (i.symbol = $2 OR i.symbol IS NULL)
                   AND tle.event_type = 'OPENED'
-                  AND tle.event_time >= NOW() - INTERVAL '48 hours'
+                  AND tle.event_time >= $3::timestamptz - INTERVAL '48 hours'
+                  AND tle.event_time <= $3::timestamptz
                 """,
                 strategy_code,
                 symbol,
+                window_end,
             )
         )
         truth["trades_closed_48h"] = int(
@@ -202,10 +264,12 @@ async def _collect_db_truth(strategy_code: str, symbol: str) -> dict[str, Any]:
                 WHERE s.strategy_code = $1
                   AND (i.symbol = $2 OR i.symbol IS NULL)
                   AND tle.event_type = 'CLOSED'
-                  AND tle.event_time >= NOW() - INTERVAL '48 hours'
+                  AND tle.event_time >= $3::timestamptz - INTERVAL '48 hours'
+                  AND tle.event_time <= $3::timestamptz
                 """,
                 strategy_code,
                 symbol,
+                window_end,
             )
         )
         truth["net_pnl_48h"] = float(
@@ -219,10 +283,12 @@ async def _collect_db_truth(strategy_code: str, symbol: str) -> dict[str, Any]:
                 WHERE s.strategy_code = $1
                   AND (i.symbol = $2 OR i.symbol IS NULL)
                   AND tle.event_type = 'CLOSED'
-                  AND tle.event_time >= NOW() - INTERVAL '48 hours'
+                  AND tle.event_time >= $3::timestamptz - INTERVAL '48 hours'
+                  AND tle.event_time <= $3::timestamptz
                 """,
                 strategy_code,
                 symbol,
+                window_end,
             )
             or 0.0
         )
@@ -265,11 +331,12 @@ async def _collect_db_truth(strategy_code: str, symbol: str) -> dict[str, Any]:
 
 async def _verify(args: argparse.Namespace) -> dict[str, Any]:
     base_url = _load_base_url(args.base_url)
-    health = _fetch_json(f"{base_url}/health")
-    overview = _fetch_json(f"{base_url}/api/overview")
-    activity = _fetch_json(f"{base_url}/api/activity")
-    trades = _fetch_json(f"{base_url}/api/trades")
-    integrity = _fetch_json(f"{base_url}/api/integrity")
+    opener = _login_if_required(base_url)
+    health = _fetch_json(f"{base_url}/health", opener)
+    overview = _fetch_json(f"{base_url}/api/overview", opener)
+    activity = _fetch_json(f"{base_url}/api/activity", opener)
+    trades = _fetch_json(f"{base_url}/api/trades", opener)
+    integrity = _fetch_json(f"{base_url}/api/integrity", opener)
 
     strategy_code = health["strategy_code"]
     symbol = health["symbol"]

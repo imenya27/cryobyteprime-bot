@@ -42,6 +42,38 @@
     </article>
 </section>
 
+{% if current_user %}
+<section class="admin-actions">
+    <div class="admin-actions-head">
+        <div>
+            <span class="eyebrow">Admin actions</span>
+            <h3>Refresh candles</h3>
+        </div>
+        <div class="admin-actions-meta">Request a per-timeframe candle refresh.</div>
+    </div>
+    <div class="admin-actions-grid">
+        <div class="admin-actions-inline">
+            <label for="refresh-timeframe">Timeframe</label>
+            <select id="refresh-timeframe">
+                <option value="H4">H4</option>
+                <option value="H1">H1</option>
+                <option value="M15">M15</option>
+                <option value="M5">M5</option>
+                <option value="M1">M1</option>
+            </select>
+        </div>
+        <button
+            class="primary-btn"
+            data-admin-action="refresh_candles"
+            data-timeframe-select="refresh-timeframe"
+            data-confirm="Refresh candles for selected timeframe?"
+        >
+            Refresh timeframe
+        </button>
+    </div>
+</section>
+{% endif %}
+
 <section class="metric-grid">
     {% for row in data.frame_stats %}
     <article class="metric-card">

@@ -11,4 +11,8 @@ def validate_runtime_symbol(raw: str | None) -> str:
         raise RuntimeError(
             "Invalid SYMBOL configuration. Use 'R_75', not '75' or 'R75'."
         )
+    if symbol.startswith("R") and "_" not in symbol and symbol[1:].isdigit():
+        raise RuntimeError(
+            "Invalid SYMBOL configuration. Use 'R_75' format, not compact form."
+        )
     return symbol

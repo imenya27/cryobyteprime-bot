@@ -81,7 +81,7 @@ class TradingStateMachine(BaseStateMachine):
         emitter,
         config: dict,
     ):
-        super().__init__(redis_client=redis_client, config=config)
+        super().__init__(redis_client=redis_client, config=config, emitter=emitter)
         self._zl = zone_library
         self._emitter = emitter
 

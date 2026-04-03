@@ -44,11 +44,15 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 
 import structlog
 
 from src.state.redis_client import RedisClient
+from src.persistence.emit_event import EV_ZONE_ARCHIVED
+
+if TYPE_CHECKING:
+    from src.persistence.emit_event import EventEmitter
 
 log = structlog.get_logger()
 
@@ -71,9 +75,36 @@ class ZoneLibrary:
 
     ACTIVE_INDEX_KEY = "zone:active"
 
-    def __init__(self, redis_client: RedisClient):
+    def __init__(self, redis_client: RedisClient, emitter: "EventEmitter | None" = None):
         self._rc  = redis_client
         self._log = log.bind(component="zone_library")
+        self._emitter = emitter
+
+    async def _emit_zone_archived(self, zone: dict, status: str, reason: str) -> None:
+        if self._emitter is None:
+            return
+        payload = {
+            "zone_id": zone.get("zone_id"),
+            "type": zone.get("type"),
+            "direction": zone.get("direction"),
+            "top": zone.get("top"),
+            "bottom": zone.get("bottom"),
+            "midpoint": zone.get("midpoint"),
+            "is_causing": zone.get("is_causing"),
+            "origin_epoch": zone.get("origin_epoch"),
+            "created_ts": zone.get("created_ts"),
+            "status": status,
+            "reason": reason,
+            "ts": int(time.time()),
+        }
+        try:
+            await self._emitter.emit(EV_ZONE_ARCHIVED, payload)
+        except Exception as exc:  # pragma: no cover - telemetry only
+            self._log.warning(
+                "zone_archive_emit_failed",
+                zone_id=zone.get("zone_id"),
+                error=str(exc),
+            )
 
     # ── Bootstrap ──────────────────────────────────────────────────────────────
 
@@ -223,6 +254,9 @@ class ZoneLibrary:
         if status in ("MITIGATED", "INVALID"):
             await self._rc.client.srem(self.ACTIVE_INDEX_KEY, zone_id)
             self._log.info("zone_archived", zone_id=zone_id, status=status)
+            zone = await self.get_zone(zone_id)
+            if zone is not None:
+                await self._emit_zone_archived(zone, status=status, reason="status_update")
 
     async def downgrade_causing_obs(self) -> int:
         """
@@ -293,6 +327,7 @@ class ZoneLibrary:
                 distance_pruned += 1
                 self._log.info("zone_distance_pruned",
                                zone_id=zid, nearest=nearest, max_dist=max_dist)
+                await self._emit_zone_archived(z, status="INVALID", reason="distance_prune")
                 continue
 
             # Rule 2: age pruning
@@ -303,6 +338,7 @@ class ZoneLibrary:
                 age_pruned += 1
                 self._log.info("zone_age_pruned",
                                zone_id=zid, age_hours=age_s/3600)
+                await self._emit_zone_archived(z, status="INVALID", reason="age_prune")
 
         total = distance_pruned + age_pruned
         if total:
@@ -369,6 +405,7 @@ class ZoneLibrary:
                 await self._rc.client.hset(f"zone:{zid}", "status", "MITIGATED")
                 removed += 1
                 self._log.info("swept_zone_removed_choch", zone_id=zid)
+                await self._emit_zone_archived(z, status="MITIGATED", reason="swept_choch")
             else:
                 # Increment candles_since_swept counter
                 current = int(z.get("candles_since_swept", 0))
@@ -384,6 +421,7 @@ class ZoneLibrary:
                     self._log.info("swept_zone_removed_stale",
                                    zone_id=zid,
                                    candles_since_swept=new_count_val)
+                    await self._emit_zone_archived(z, status="INVALID", reason="swept_stale")
 
         return removed
 

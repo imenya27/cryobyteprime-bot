@@ -39,7 +39,10 @@ def _json_safe(value):
 
 
 def _is_wsl() -> bool:
-    return "microsoft" in os.uname().release.lower()
+    try:
+        return "microsoft" in os.uname().release.lower()
+    except AttributeError:
+        return False
 
 
 def _wsl_nameserver_host() -> str | None:

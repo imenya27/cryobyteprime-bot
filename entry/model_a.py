@@ -8,7 +8,11 @@ from risk.position_sizer import calculate_lot_size
 from risk.stop_loss import compute_sl_model_a
 from risk.take_profit import compute_tp_levels
 from utils.logger import get_logger
-from config import CONFLUENCE_MIN, MODEL_A_MAX_RISK
+from config import (
+    CONFLUENCE_MIN,
+    MODEL_A_MAX_RISK,
+    SYMBOL,
+)
 
 
 logger = get_logger(__name__)
@@ -72,6 +76,8 @@ class ModelAEngine:
 
         direction = "BUY" if pool.type.upper() == "SSL" else "SELL"
         entry_price = float(pool.level)
+
+        # Model A keeps signal discovery broad; advanced filters apply in Model B only.
         stop_loss = compute_sl_model_a(pool, direction)
         irl, erl = cls._target_context(entry_price, direction, mtf_candles)
         tp1, tp2, tp3, tp4 = compute_tp_levels(entry_price, direction, irl, erl)
@@ -101,6 +107,7 @@ class ModelAEngine:
             confluence_score=confluence_result.score,
             confluence_breakdown=confluence_result.breakdown,
             pool=pool,
+            symbol=SYMBOL,
         )
         if not signal.validate():
             logger.info("model_a_signal_invalid", pool_level=pool.level, direction=direction)

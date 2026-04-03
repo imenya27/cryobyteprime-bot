@@ -11,7 +11,7 @@ from analysis.draw_on_liquidity import DOLAnalyzer
 from analysis.imbalance import FVGDetector
 from analysis.liquidity import LiquidityMapper
 from analysis.order_blocks import OrderBlockDetector
-from analysis.structure import StructureAnalyzer
+from analysis.structure import StructureAnalyzer, TrendBias
 from analysis.sweep_detector import SweepDetector, SweepEvent
 from config import (
     BACKTEST_LOOKBACKS,
@@ -276,11 +276,15 @@ class BacktestEngine:
             },
         )
 
-    def _manage_open_trades(self, current_candle: Candle) -> None:
+    def _manage_open_trades(self, current_candle: Candle, ltf_candles: list[Candle]) -> None:
         survivors: list[tuple[TradeSignal, int]] = []
         for signal, opened_ts in self.open_trades:
+            action = None
             stop_hit = self.trade_manager.has_stop_loss_hit(signal, current_candle)
             tp4_hit = self.trade_manager.has_tp4_hit(signal, current_candle)
+            tp3_hit = self.trade_manager.has_tp3_hit(signal, current_candle)
+            tp2_hit = self.trade_manager.has_tp2_hit(signal, current_candle)
+            tp1_hit = self.trade_manager.has_tp1_hit(signal, current_candle)
 
             # Conservative intrabar policy: if both SL and TP are touched on the same
             # candle, assume SL was hit first.
@@ -305,6 +309,18 @@ class BacktestEngine:
                     exit_price=signal.tp4,
                 )
                 continue
+            if tp1_hit and signal.status == "ACTIVE":
+                action = self.trade_manager.on_tp1_hit(signal)
+            if tp2_hit and signal.status in {"ACTIVE", "TP1_HIT"}:
+                action = self.trade_manager.on_tp2_hit(signal, ltf_candles)
+            if tp3_hit and signal.status in {"ACTIVE", "TP1_HIT", "TP2_HIT"}:
+                action = self.trade_manager.on_tp3_hit(signal)
+
+            if action is not None and action.new_sl is not None:
+                signal.stop_loss = float(action.new_sl)
+
+            if signal.status in {"TP2_HIT", "TP3_HIT"}:
+                self.trade_manager.trailing_tp_update(signal, ltf_candles)
             survivors.append((signal, opened_ts))
         self.open_trades = survivors
 
@@ -456,10 +472,6 @@ class BacktestEngine:
             mtf_clock = mtf_all[idx]
             timestamp = mtf_clock.timestamp
 
-            # Manage existing trades before evaluating new entries so new signals are
-            # never filled and exited on the same candle.
-            self._manage_open_trades(mtf_clock)
-
             aligned = DataAligner.align_all_timeframes(
                 timestamp_ms=timestamp,
                 candles_by_tf=self.candles_by_tf,
@@ -472,6 +484,9 @@ class BacktestEngine:
             ltf = aligned.get("M1", [])
             if len(htf) < 10 or len(mtf) < 10 or len(ltf) < 10:
                 continue
+            # Manage existing trades before evaluating new entries so new signals are
+            # never filled and exited on the same candle.
+            self._manage_open_trades(mtf_clock, ltf)
             self.diagnostics["iterations_with_windows"] += 1
 
             swings = (
@@ -480,6 +495,12 @@ class BacktestEngine:
             )
             swings = sorted(swings, key=lambda s: s.index)
             bias = StructureAnalyzer.classify_structure(swings)
+            mtf_swings = (
+                StructureAnalyzer.detect_swing_highs(mtf, lookback=3)
+                + StructureAnalyzer.detect_swing_lows(mtf, lookback=3)
+            )
+            mtf_swings = sorted(mtf_swings, key=lambda s: s.index)
+            m15_bias = StructureAnalyzer.classify_structure(mtf_swings)
             self._record_detector_event(
                 detector_code="structure",
                 timeframe="H1",
@@ -491,6 +512,24 @@ class BacktestEngine:
                     "swing_count": len(swings),
                 },
             )
+            self._record_detector_event(
+                detector_code="structure",
+                timeframe="M15",
+                observation_type="bias_snapshot",
+                observation_key=f"m15_bias:{timestamp}",
+                observed_time_ms=timestamp,
+                payload={
+                    "bias": m15_bias.value,
+                    "swing_count": len(mtf_swings),
+                },
+            )
+
+            if bias == TrendBias.RANGING:
+                continue
+            if m15_bias == TrendBias.RANGING:
+                continue
+            if m15_bias != bias:
+                continue
 
             mapper = LiquidityMapper()
             bsl = mapper.map_bsl_pools(mtf)

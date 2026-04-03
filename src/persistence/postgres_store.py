@@ -6,7 +6,10 @@ Async PostgreSQL persistence store for normalized runtime durability.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import random
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -78,6 +81,7 @@ class PostgresStore:
         self._migrations_dir = Path(migrations_dir or "src/persistence/migrations")
         self._min_size = int(min_size)
         self._max_size = int(max_size)
+        self._command_timeout = float(os.getenv("POSTGRES_COMMAND_TIMEOUT_SEC", "30"))
         self._pool: Optional[asyncpg.Pool] = None
         self._log = log.bind(component="postgres_store")
         self._cache: dict[tuple[str, str], int] = {}
@@ -91,13 +95,26 @@ class PostgresStore:
     async def connect(self) -> None:
         if self._pool is not None:
             return
-        try:
-            self._pool = await self._create_pool(self._dsn)
-            self._log.info("postgres_connected")
-            return
-        except Exception as exc:
-            if not self._is_missing_database_error(exc):
-                raise
+        max_attempts = max(1, int(os.getenv("POSTGRES_CONNECT_RETRIES", "5")))
+        base_delay = max(1.0, float(os.getenv("POSTGRES_CONNECT_BACKOFF_SEC", "2")))
+        for attempt in range(1, max_attempts + 1):
+            try:
+                self._pool = await self._create_pool(self._dsn)
+                self._log.info("postgres_connected", attempts=attempt)
+                return
+            except Exception as exc:
+                if not self._is_missing_database_error(exc):
+                    self._log.warning(
+                        "postgres_connect_attempt_failed",
+                        attempt=attempt,
+                        error=str(exc),
+                    )
+                    if attempt < max_attempts:
+                        await asyncio.sleep(base_delay * attempt + random.uniform(0.0, 0.5))
+                    else:
+                        raise
+                else:
+                    break
 
         target_db = self._database_from_dsn(self._dsn)
         if target_db in {"", "postgres", "template1"}:
@@ -278,6 +295,85 @@ class PostgresStore:
                 redis_msg_id,
                 payload_json,
             )
+
+    async def persist_event_batch(self, events: list[dict[str, Any]]) -> None:
+        if not events:
+            return
+        pool = self._require_pool()
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                for event in events:
+                    event_id = str(event.get("event_id"))
+                    event_type = str(event.get("event_type") or "unknown")
+                    payload = event.get("payload") or {}
+                    ts_ms = int(event.get("event_ts_ms") or int(time.time() * 1000))
+                    payload_json = json.dumps(payload, default=str)
+                    stream_name = event.get("stream_name")
+                    source = event.get("source", "unknown")
+                    redis_msg_id = event.get("redis_msg_id")
+                    mode = event.get("mode", "live_detection")
+                    strategy_code = event.get("strategy_code")
+                    symbol = event.get("symbol")
+                    timeframe = event.get("timeframe")
+                    detector_code = event.get("detector_code")
+
+                    strategy_id = None
+                    instrument_id = None
+                    timeframe_id = None
+                    detector_id = None
+                    source_id = await self._ensure_source(
+                        conn,
+                        self._normalize_source_code(source),
+                        source_kind=self._infer_source_kind(source),
+                        description=f"Auto-created source for {source}",
+                    )
+                    resolved_strategy = strategy_code or payload.get("strategy_id") or self._default_strategy_code
+                    resolved_symbol = symbol or payload.get("symbol") or self._default_symbol
+                    resolved_timeframe = timeframe or payload.get("timeframe")
+                    if resolved_strategy:
+                        strategy_id = await self._ensure_strategy(conn, str(resolved_strategy))
+                    if resolved_symbol:
+                        instrument_id = await self._ensure_instrument(conn, str(resolved_symbol))
+                    if resolved_timeframe:
+                        timeframe_id = await self._ensure_timeframe(conn, str(resolved_timeframe))
+                    resolved_detector = detector_code or self._infer_detector_from_event_type(event_type)
+                    if resolved_detector:
+                        detector_id = await self._ensure_detector(conn, resolved_detector)
+                    await conn.execute(
+                        """
+                        INSERT INTO persisted_events (
+                            event_id, event_type, strategy_id, instrument_id, timeframe_id,
+                            detector_id, source_id, mode, event_time, stream_name,
+                            redis_msg_id, payload
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+                        ON CONFLICT (event_id)
+                        DO UPDATE SET
+                            event_type = EXCLUDED.event_type,
+                            strategy_id = COALESCE(EXCLUDED.strategy_id, persisted_events.strategy_id),
+                            instrument_id = COALESCE(EXCLUDED.instrument_id, persisted_events.instrument_id),
+                            timeframe_id = COALESCE(EXCLUDED.timeframe_id, persisted_events.timeframe_id),
+                            detector_id = COALESCE(EXCLUDED.detector_id, persisted_events.detector_id),
+                            source_id = EXCLUDED.source_id,
+                            mode = EXCLUDED.mode,
+                            event_time = EXCLUDED.event_time,
+                            stream_name = EXCLUDED.stream_name,
+                            redis_msg_id = EXCLUDED.redis_msg_id,
+                            payload = EXCLUDED.payload
+                        """,
+                        event_id,
+                        event_type,
+                        strategy_id,
+                        instrument_id,
+                        timeframe_id,
+                        detector_id,
+                        source_id,
+                        mode,
+                        self._ms_to_datetime(ts_ms),
+                        stream_name,
+                        redis_msg_id,
+                        payload_json,
+                    )
 
     async def upsert_runtime_state(
         self,
@@ -1729,7 +1825,7 @@ class PostgresStore:
             dsn=dsn,
             min_size=self._min_size,
             max_size=self._max_size,
-            command_timeout=30,
+            command_timeout=self._command_timeout,
         )
 
     async def _create_database_if_missing(self, target_db: str) -> None:
@@ -1740,7 +1836,10 @@ class PostgresStore:
             admin_dsn = self._dsn_with_database(maintenance_db)
             conn = None
             try:
-                conn = await asyncpg.connect(dsn=admin_dsn, command_timeout=30)
+                conn = await asyncpg.connect(
+                    dsn=admin_dsn,
+                    command_timeout=self._command_timeout,
+                )
                 exists = await conn.fetchval(
                     "SELECT 1 FROM pg_database WHERE datname = $1",
                     target_db,

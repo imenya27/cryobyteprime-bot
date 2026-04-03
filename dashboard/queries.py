@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import json
+import os
 from typing import Any
 
 import asyncpg
@@ -48,6 +50,11 @@ class DashboardQueryService:
     def __init__(self, pool: asyncpg.Pool, settings: DashboardSettings) -> None:
         self.pool = pool
         self.settings = settings
+
+    @staticmethod
+    def _live_execution_enabled() -> bool:
+        requested = (os.getenv("LIVE_EXECUTION_MODE", "detect_only") or "").strip().lower()
+        return requested == "execute_live"
 
     async def fetch_health(self) -> dict[str, Any]:
         async with self.pool.acquire() as conn:
@@ -700,17 +707,52 @@ class DashboardQueryService:
         }
 
     async def fetch_activity(self) -> dict[str, Any]:
+        live_enabled = self._live_execution_enabled()
         async with self.pool.acquire() as conn:
             summary = await conn.fetchrow(
                 """
-                WITH signal_window AS (
+                WITH latest_event AS (
+                    SELECT MAX(event_time) AS latest_time
+                    FROM (
+                        SELECT sse.event_time AS event_time
+                        FROM strategy_signal_events sse
+                        JOIN strategies s ON s.strategy_id = sse.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                        UNION ALL
+                        SELECT tle.event_time AS event_time
+                        FROM trade_lifecycle_events tle
+                        JOIN strategies s ON s.strategy_id = tle.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                    ) events
+                ),
+                window_bounds AS (
+                    SELECT
+                        CASE
+                            WHEN $3 = FALSE THEN COALESCE(latest_time, NOW())
+                            WHEN latest_time IS NULL THEN NOW()
+                            WHEN latest_time < NOW() - INTERVAL '48 hours' THEN latest_time
+                            ELSE NOW()
+                        END AS window_end
+                    FROM latest_event
+                ),
+                window_range AS (
+                    SELECT window_end - INTERVAL '48 hours' AS window_start, window_end
+                    FROM window_bounds
+                ),
+                signal_window AS (
                     SELECT sse.signal_ref, sse.event_type, sse.mode, sse.event_time
                     FROM strategy_signal_events sse
                     JOIN strategies s ON s.strategy_id = sse.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                    CROSS JOIN window_range w
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND sse.event_time >= NOW() - INTERVAL '48 hours'
+                      AND sse.event_time >= w.window_start
+                      AND sse.event_time <= w.window_end
                 ),
                 trade_window AS (
                     SELECT tle.signal_id, tle.event_type, tle.mode, tle.event_time, sp.pnl_cash
@@ -718,9 +760,11 @@ class DashboardQueryService:
                     JOIN strategies s ON s.strategy_id = tle.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
                     LEFT JOIN strategy_positions sp ON sp.signal_id = tle.signal_id
+                    CROSS JOIN window_range w
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND tle.event_time >= NOW() - INTERVAL '48 hours'
+                      AND tle.event_time >= w.window_start
+                      AND tle.event_time <= w.window_end
                 )
                 SELECT
                     (SELECT COUNT(DISTINCT CONCAT(mode, ':', signal_ref)) FROM signal_window) AS signal_refs_48h,
@@ -741,15 +785,45 @@ class DashboardQueryService:
                 """,
                 self.settings.strategy_code,
                 self.settings.symbol,
+                live_enabled,
             )
             daily_rows = await conn.fetch(
                 """
-                WITH days AS (
+                WITH latest_event AS (
+                    SELECT MAX(event_time) AS latest_time
+                    FROM (
+                        SELECT sse.event_time AS event_time
+                        FROM strategy_signal_events sse
+                        JOIN strategies s ON s.strategy_id = sse.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                        UNION ALL
+                        SELECT tle.event_time AS event_time
+                        FROM trade_lifecycle_events tle
+                        JOIN strategies s ON s.strategy_id = tle.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                    ) events
+                ),
+                window_bounds AS (
+                    SELECT
+                        CASE
+                            WHEN $3 = FALSE THEN COALESCE(latest_time, NOW())
+                            WHEN latest_time IS NULL THEN NOW()
+                            WHEN latest_time < NOW() - INTERVAL '7 days' THEN latest_time
+                            ELSE NOW()
+                        END AS window_end
+                    FROM latest_event
+                ),
+                days AS (
                     SELECT generate_series(
-                        timezone('UTC', NOW())::date - INTERVAL '6 days',
-                        timezone('UTC', NOW())::date,
+                        timezone('UTC', window_bounds.window_end)::date - INTERVAL '6 days',
+                        timezone('UTC', window_bounds.window_end)::date,
                         INTERVAL '1 day'
                     )::date AS activity_date
+                    FROM window_bounds
                 ),
                 signal_daily AS (
                     SELECT
@@ -762,9 +836,11 @@ class DashboardQueryService:
                     FROM strategy_signal_events sse
                     JOIN strategies s ON s.strategy_id = sse.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                    CROSS JOIN window_bounds
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND sse.event_time >= timezone('UTC', NOW())::date - INTERVAL '6 days'
+                      AND sse.event_time >= timezone('UTC', window_bounds.window_end)::date - INTERVAL '6 days'
+                      AND sse.event_time <= window_bounds.window_end
                     GROUP BY 1
                 ),
                 trade_daily AS (
@@ -781,9 +857,11 @@ class DashboardQueryService:
                     JOIN strategies s ON s.strategy_id = tle.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
                     LEFT JOIN strategy_positions sp ON sp.signal_id = tle.signal_id
+                    CROSS JOIN window_bounds
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND tle.event_time >= timezone('UTC', NOW())::date - INTERVAL '6 days'
+                      AND tle.event_time >= timezone('UTC', window_bounds.window_end)::date - INTERVAL '6 days'
+                      AND tle.event_time <= window_bounds.window_end
                     GROUP BY 1
                 )
                 SELECT
@@ -807,9 +885,42 @@ class DashboardQueryService:
                 """,
                 self.settings.strategy_code,
                 self.settings.symbol,
+                live_enabled,
             )
             timeline_rows = await conn.fetch(
                 """
+                WITH latest_event AS (
+                    SELECT MAX(event_time) AS latest_time
+                    FROM (
+                        SELECT sse.event_time AS event_time
+                        FROM strategy_signal_events sse
+                        JOIN strategies s ON s.strategy_id = sse.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                        UNION ALL
+                        SELECT tle.event_time AS event_time
+                        FROM trade_lifecycle_events tle
+                        JOIN strategies s ON s.strategy_id = tle.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                    ) events
+                ),
+                window_bounds AS (
+                    SELECT
+                        CASE
+                            WHEN $3 = FALSE THEN COALESCE(latest_time, NOW())
+                            WHEN latest_time IS NULL THEN NOW()
+                            WHEN latest_time < NOW() - INTERVAL '48 hours' THEN latest_time
+                            ELSE NOW()
+                        END AS window_end
+                    FROM latest_event
+                ),
+                window_range AS (
+                    SELECT window_end - INTERVAL '48 hours' AS window_start, window_end
+                    FROM window_bounds
+                )
                 SELECT *
                 FROM (
                     SELECT
@@ -832,9 +943,11 @@ class DashboardQueryService:
                     LEFT JOIN strategy_models sm ON sm.model_id = sse.model_id
                     LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
                     LEFT JOIN timeframes tf ON tf.timeframe_id = sse.timeframe_id
+                    CROSS JOIN window_range w
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND sse.event_time >= NOW() - INTERVAL '48 hours'
+                      AND sse.event_time >= w.window_start
+                      AND sse.event_time <= w.window_end
 
                     UNION ALL
 
@@ -854,6 +967,7 @@ class DashboardQueryService:
                     LEFT JOIN strategy_models sm ON sm.model_id = tle.model_id
                     LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
                     LEFT JOIN strategy_positions sp ON sp.signal_id = tle.signal_id
+                    CROSS JOIN window_range w
                     LEFT JOIN LATERAL (
                         SELECT tf.code AS timeframe
                         FROM strategy_signal_events sse_tf
@@ -864,31 +978,68 @@ class DashboardQueryService:
                     ) sig_tf ON TRUE
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND tle.event_time >= NOW() - INTERVAL '48 hours'
+                      AND tle.event_time >= w.window_start
+                      AND tle.event_time <= w.window_end
                 ) recent_activity
                 ORDER BY activity_time DESC, source_kind ASC
                 LIMIT 120
                 """,
                 self.settings.strategy_code,
                 self.settings.symbol,
+                live_enabled,
             )
             hourly_rows = await conn.fetch(
                 """
-                WITH hours AS (
+                WITH latest_event AS (
+                    SELECT MAX(event_time) AS latest_time
+                    FROM (
+                        SELECT sse.event_time AS event_time
+                        FROM strategy_signal_events sse
+                        JOIN strategies s ON s.strategy_id = sse.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                        UNION ALL
+                        SELECT tle.event_time AS event_time
+                        FROM trade_lifecycle_events tle
+                        JOIN strategies s ON s.strategy_id = tle.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                    ) events
+                ),
+                window_bounds AS (
+                    SELECT
+                        CASE
+                            WHEN $3 = FALSE THEN COALESCE(latest_time, NOW())
+                            WHEN latest_time IS NULL THEN NOW()
+                            WHEN latest_time < NOW() - INTERVAL '48 hours' THEN latest_time
+                            ELSE NOW()
+                        END AS window_end
+                    FROM latest_event
+                ),
+                window_range AS (
+                    SELECT window_end - INTERVAL '48 hours' AS window_start, window_end
+                    FROM window_bounds
+                ),
+                hours AS (
                     SELECT generate_series(
-                        date_trunc('hour', timezone('UTC', NOW())) - INTERVAL '47 hours',
-                        date_trunc('hour', timezone('UTC', NOW())),
+                        date_trunc('hour', timezone('UTC', window_range.window_end)) - INTERVAL '47 hours',
+                        date_trunc('hour', timezone('UTC', window_range.window_end)),
                         INTERVAL '1 hour'
                     ) AS bucket
+                    FROM window_range
                 ),
                 signal_hourly AS (
                     SELECT date_trunc('hour', timezone('UTC', sse.event_time)) AS bucket, COUNT(*) AS total
                     FROM strategy_signal_events sse
                     JOIN strategies s ON s.strategy_id = sse.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                    CROSS JOIN window_range w
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND sse.event_time >= NOW() - INTERVAL '48 hours'
+                      AND sse.event_time >= w.window_start
+                      AND sse.event_time <= w.window_end
                     GROUP BY 1
                 ),
                 trade_hourly AS (
@@ -896,9 +1047,11 @@ class DashboardQueryService:
                     FROM trade_lifecycle_events tle
                     JOIN strategies s ON s.strategy_id = tle.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
+                    CROSS JOIN window_range w
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND tle.event_time >= NOW() - INTERVAL '48 hours'
+                      AND tle.event_time >= w.window_start
+                      AND tle.event_time <= w.window_end
                     GROUP BY 1
                 )
                 SELECT
@@ -913,58 +1066,133 @@ class DashboardQueryService:
                 """,
                 self.settings.strategy_code,
                 self.settings.symbol,
+                live_enabled,
             )
             mode_mix_rows = await conn.fetch(
                 """
+                WITH latest_event AS (
+                    SELECT MAX(event_time) AS latest_time
+                    FROM (
+                        SELECT sse.event_time AS event_time
+                        FROM strategy_signal_events sse
+                        JOIN strategies s ON s.strategy_id = sse.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                        UNION ALL
+                        SELECT tle.event_time AS event_time
+                        FROM trade_lifecycle_events tle
+                        JOIN strategies s ON s.strategy_id = tle.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                    ) events
+                ),
+                window_bounds AS (
+                    SELECT
+                        CASE
+                            WHEN $3 = FALSE THEN COALESCE(latest_time, NOW())
+                            WHEN latest_time IS NULL THEN NOW()
+                            WHEN latest_time < NOW() - INTERVAL '48 hours' THEN latest_time
+                            ELSE NOW()
+                        END AS window_end
+                    FROM latest_event
+                ),
+                window_range AS (
+                    SELECT window_end - INTERVAL '48 hours' AS window_start, window_end
+                    FROM window_bounds
+                )
                 SELECT mode, COUNT(*) AS total
                 FROM (
                     SELECT sse.mode
                     FROM strategy_signal_events sse
                     JOIN strategies s ON s.strategy_id = sse.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                    CROSS JOIN window_range w
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND sse.event_time >= NOW() - INTERVAL '48 hours'
+                      AND sse.event_time >= w.window_start
+                      AND sse.event_time <= w.window_end
                     UNION ALL
                     SELECT tle.mode
                     FROM trade_lifecycle_events tle
                     JOIN strategies s ON s.strategy_id = tle.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
+                    CROSS JOIN window_range w
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND tle.event_time >= NOW() - INTERVAL '48 hours'
+                      AND tle.event_time >= w.window_start
+                      AND tle.event_time <= w.window_end
                 ) mode_events
                 GROUP BY mode
                 ORDER BY total DESC, mode ASC
                 """,
                 self.settings.strategy_code,
                 self.settings.symbol,
+                live_enabled,
             )
             event_mix_rows = await conn.fetch(
                 """
+                WITH latest_event AS (
+                    SELECT MAX(event_time) AS latest_time
+                    FROM (
+                        SELECT sse.event_time AS event_time
+                        FROM strategy_signal_events sse
+                        JOIN strategies s ON s.strategy_id = sse.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                        UNION ALL
+                        SELECT tle.event_time AS event_time
+                        FROM trade_lifecycle_events tle
+                        JOIN strategies s ON s.strategy_id = tle.strategy_id
+                        LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
+                        WHERE s.strategy_code = $1
+                          AND (i.symbol = $2 OR i.symbol IS NULL)
+                    ) events
+                ),
+                window_bounds AS (
+                    SELECT
+                        CASE
+                            WHEN $3 = FALSE THEN COALESCE(latest_time, NOW())
+                            WHEN latest_time IS NULL THEN NOW()
+                            WHEN latest_time < NOW() - INTERVAL '48 hours' THEN latest_time
+                            ELSE NOW()
+                        END AS window_end
+                    FROM latest_event
+                ),
+                window_range AS (
+                    SELECT window_end - INTERVAL '48 hours' AS window_start, window_end
+                    FROM window_bounds
+                )
                 SELECT activity_type, COUNT(*) AS total
                 FROM (
                     SELECT sse.event_type AS activity_type
                     FROM strategy_signal_events sse
                     JOIN strategies s ON s.strategy_id = sse.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = sse.instrument_id
+                    CROSS JOIN window_range w
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND sse.event_time >= NOW() - INTERVAL '48 hours'
+                      AND sse.event_time >= w.window_start
+                      AND sse.event_time <= w.window_end
                     UNION ALL
                     SELECT LOWER(tle.event_type) AS activity_type
                     FROM trade_lifecycle_events tle
                     JOIN strategies s ON s.strategy_id = tle.strategy_id
                     LEFT JOIN instruments i ON i.instrument_id = tle.instrument_id
+                    CROSS JOIN window_range w
                     WHERE s.strategy_code = $1
                       AND (i.symbol = $2 OR i.symbol IS NULL)
-                      AND tle.event_time >= NOW() - INTERVAL '48 hours'
+                      AND tle.event_time >= w.window_start
+                      AND tle.event_time <= w.window_end
                 ) recent_events
                 GROUP BY activity_type
                 ORDER BY total DESC, activity_type ASC
                 """,
                 self.settings.strategy_code,
                 self.settings.symbol,
+                live_enabled,
             )
         summary_payload = _json_safe(dict(summary)) if summary else None
         timeline_payload = _rows_to_dicts(timeline_rows)
@@ -1330,3 +1558,49 @@ class DashboardQueryService:
             "candles": sorted(_rows_to_dicts(candles), key=lambda item: TIMEFRAME_ORDER.get(str(item["timeframe"]), 99)),
             "readiness": sorted(_rows_to_dicts(readiness), key=lambda item: TIMEFRAME_ORDER.get(str(item["timeframe"]), 99)),
         }
+
+    async def record_admin_action_start(
+        self,
+        *,
+        action: str,
+        requested_by: str,
+        meta: dict[str, Any] | None = None,
+    ) -> int:
+        meta_payload = json.dumps(_json_safe(meta or {}))
+        async with self.pool.acquire() as conn:
+            action_id = await conn.fetchval(
+                """
+                INSERT INTO admin_actions (action_code, requested_by, status, meta)
+                VALUES ($1, $2, 'started', $3::jsonb)
+                RETURNING admin_action_id
+                """,
+                action,
+                requested_by,
+                meta_payload,
+            )
+        return int(action_id or 0)
+
+    async def record_admin_action_finish(
+        self,
+        *,
+        action_id: int,
+        status: str,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        result_payload = json.dumps(_json_safe(result or {}))
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE admin_actions
+                SET status = $2,
+                    result = $3::jsonb,
+                    error = $4,
+                    completed_at = NOW()
+                WHERE admin_action_id = $1
+                """,
+                int(action_id),
+                status,
+                result_payload,
+                error,
+            )

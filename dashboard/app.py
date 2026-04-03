@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from secrets import compare_digest
+from secrets import compare_digest, token_urlsafe
 from typing import Any
 from urllib.parse import parse_qs, quote
 
@@ -15,10 +16,19 @@ from fastapi.templating import Jinja2Templates
 from redis.asyncio import Redis
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.status import HTTP_202_ACCEPTED, HTTP_400_BAD_REQUEST, HTTP_401_UNAUTHORIZED, HTTP_403_FORBIDDEN, HTTP_503_SERVICE_UNAVAILABLE
 
 from dashboard.config import DashboardSettings, get_settings
 from dashboard.db import create_pool
 from dashboard.queries import DashboardQueryService
+from services.candle_backfill_service import (
+    backfill_deriv_delta,
+    find_blocking_history_gaps,
+    heal_gaps_from_deriv,
+)
+from services.historical_replay_service import run_historical_replay_once
+from src.persistence.candle_history import DEFAULT_REQUIRED_TIMEFRAMES, parse_timeframes, normalize_timeframe
+from src.persistence.postgres_store import PostgresStore
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -87,6 +97,7 @@ templates.env.filters["fmt_pct"] = _fmt_pct
 templates.env.filters["payload_excerpt"] = _payload_excerpt
 
 SESSION_KEY = "dashboard_admin"
+CSRF_SESSION_KEY = "dashboard_csrf_token"
 PUBLIC_PATH_PREFIXES = (
     "/static",
     "/health",
@@ -238,6 +249,52 @@ def _current_user(request: Request) -> dict[str, Any] | None:
     return session_user
 
 
+def _ensure_csrf_token(request: Request) -> str:
+    token = request.session.get(CSRF_SESSION_KEY)
+    if not token:
+        token = token_urlsafe(32)
+        request.session[CSRF_SESSION_KEY] = token
+    return str(token)
+
+
+def _extract_csrf_token(request: Request, payload: dict[str, Any] | None = None) -> str | None:
+    header_token = request.headers.get("X-CSRF-Token") or request.headers.get("X-CSRFToken")
+    if header_token:
+        return header_token
+    if payload and payload.get("csrf_token"):
+        return str(payload["csrf_token"])
+    return None
+
+
+def _validate_csrf(request: Request, payload: dict[str, Any] | None = None) -> bool:
+    expected = request.session.get(CSRF_SESSION_KEY)
+    if not expected:
+        return False
+    provided = _extract_csrf_token(request, payload)
+    if not provided:
+        return False
+    return compare_digest(str(expected), str(provided))
+
+
+def _require_admin(request: Request) -> dict[str, Any] | None:
+    current_user = _current_user(request)
+    if not current_user:
+        return None
+    role = str(current_user.get("role", "")).lower()
+    return current_user if role == "admin" else None
+
+
+async def _kill_switch_state(request: Request) -> dict[str, Any]:
+    redis_client: Redis | None = request.app.state.redis
+    if redis_client is None:
+        return {"enabled": False, "status": "disabled"}
+    try:
+        val = await redis_client.get("control:kill_switch")
+        return {"enabled": val == b"1" or val == "1", "status": "ok"}
+    except Exception as exc:
+        return {"enabled": False, "status": "error", "error": str(exc)}
+
+
 def _credentials_match(settings: DashboardSettings, username: str, password: str) -> bool:
     if not _auth_is_available(settings):
         return False
@@ -258,11 +315,13 @@ def _login_context(
     next_path: str | None = None,
 ) -> dict[str, Any]:
     settings: DashboardSettings = request.app.state.settings
+    csrf_token = _ensure_csrf_token(request)
     return {
         "request": request,
         "title": settings.title,
         "inline_dashboard_css": INLINE_DASHBOARD_CSS,
         "env": settings.env,
+        "csrf_token": csrf_token,
         "error": error,
         "session_expired": session_expired,
         "require_2fa": require_2fa,
@@ -738,6 +797,7 @@ def _base_context(request: Request, page: str) -> dict[str, Any]:
         "current_user": _current_user(request),
         "utc_now": datetime.now(timezone.utc),
         "inline_dashboard_css": INLINE_DASHBOARD_CSS,
+        "csrf_token": _ensure_csrf_token(request),
     }
 
 
@@ -858,6 +918,7 @@ async def overview_page(request: Request) -> HTMLResponse:
     queries: DashboardQueryService = request.app.state.queries
     data = _normalize_overview_payload(await queries.fetch_overview())
     context = _base_context(request, "overview")
+    context["kill_switch"] = await _kill_switch_state(request)
     context["data"] = data
     return templates.TemplateResponse("overview.html", context)
 
@@ -915,6 +976,195 @@ async def infra_page(request: Request) -> HTMLResponse:
     context = _base_context(request, "infra")
     context["data"] = {"persistence": persistence, "integrity": integrity, "redis": await _redis_health(request)}
     return templates.TemplateResponse("infra.html", context)
+
+
+def _admin_action_response(message: str, *, action_id: int | None = None, status_code: int = HTTP_202_ACCEPTED) -> JSONResponse:
+    payload: dict[str, Any] = {"status": "accepted", "message": message}
+    if action_id is not None:
+        payload["action_id"] = action_id
+    return JSONResponse(payload, status_code=status_code)
+
+
+async def _run_admin_action(
+    request: Request,
+    *,
+    action: str,
+    payload: dict[str, Any],
+    runner: callable,
+) -> JSONResponse:
+    admin = _require_admin(request)
+    if not admin:
+        return JSONResponse({"detail": "Admin authentication required"}, status_code=HTTP_401_UNAUTHORIZED)
+    if not _validate_csrf(request, payload):
+        return JSONResponse({"detail": "Invalid CSRF token"}, status_code=HTTP_403_FORBIDDEN)
+
+    queries: DashboardQueryService = request.app.state.queries
+    action_id = await queries.record_admin_action_start(
+        action=action,
+        requested_by=str(admin.get("username") or admin.get("email") or "admin"),
+        meta=payload,
+    )
+
+    async def _task() -> None:
+        try:
+            result = await runner()
+            await queries.record_admin_action_finish(action_id=action_id, status="success", result=result)
+        except Exception as exc:  # pragma: no cover - logging only
+            await queries.record_admin_action_finish(action_id=action_id, status="error", error=str(exc))
+
+    asyncio.create_task(_task())
+    return _admin_action_response(f"{action.replace('_', ' ').title()} started.", action_id=action_id)
+
+
+async def _pg_store(settings: DashboardSettings) -> PostgresStore:
+    if not settings.postgres_dsn:
+        raise RuntimeError("POSTGRES_URL is required")
+    pg = PostgresStore(dsn=settings.postgres_dsn)
+    await pg.connect()
+    await pg.ensure_schema()
+    return pg
+
+
+@app.post("/api/admin/fix_gaps")
+async def admin_fix_gaps(request: Request) -> JSONResponse:
+    payload = await request.json()
+    settings: DashboardSettings = request.app.state.settings
+
+    async def runner() -> dict[str, Any]:
+        pg = await _pg_store(settings)
+        try:
+            history_days = max(1, int(payload.get("history_days") or int(payload.get("CANDLE_HISTORY_DAYS", 365))))
+            timeframes = parse_timeframes(payload.get("timeframes"), default=DEFAULT_REQUIRED_TIMEFRAMES)
+            gaps, tolerated = await find_blocking_history_gaps(
+                pg,
+                symbol=settings.symbol,
+                history_days=history_days,
+                timeframes=timeframes,
+            )
+            healed = await heal_gaps_from_deriv(
+                pg,
+                symbol=settings.symbol,
+                gaps=gaps,
+                deriv_app_id=payload.get("DERIV_APP_ID") or "1089",
+                deriv_api_token=payload.get("DERIV_API_TOKEN") or "",
+                batch_size=int(payload.get("CANDLE_BACKFILL_BATCH") or 5000),
+            )
+            return {
+                "gaps_found": len(gaps),
+                "tolerated": len(tolerated),
+                "healed": healed,
+            }
+        finally:
+            await pg.close()
+
+    return await _run_admin_action(request, action="fix_gaps", payload=payload, runner=runner)
+
+
+@app.post("/api/admin/replay")
+async def admin_replay(request: Request) -> JSONResponse:
+    payload = await request.json()
+    settings: DashboardSettings = request.app.state.settings
+
+    async def runner() -> dict[str, Any]:
+        pg = await _pg_store(settings)
+        try:
+            required = parse_timeframes(payload.get("timeframes"), default=DEFAULT_REQUIRED_TIMEFRAMES)
+            summary = await run_historical_replay_once(
+                pg,
+                symbol=settings.symbol,
+                strategy_code=settings.strategy_code,
+                required_timeframes=required,
+                initial_balance=float(payload.get("initial_balance") or 10000.0),
+                mode=str(payload.get("mode") or "historical_replay"),
+                persist_detector_records=bool(payload.get("persist_detectors") or False),
+            )
+            return summary
+        finally:
+            await pg.close()
+
+    return await _run_admin_action(request, action="replay", payload=payload, runner=runner)
+
+
+@app.post("/api/admin/kill_switch")
+async def admin_kill_switch(request: Request) -> JSONResponse:
+    payload = await request.json()
+    admin = _require_admin(request)
+    if not admin:
+        return JSONResponse({"detail": "Admin authentication required"}, status_code=HTTP_401_UNAUTHORIZED)
+    if not _validate_csrf(request, payload):
+        return JSONResponse({"detail": "Invalid CSRF token"}, status_code=HTTP_403_FORBIDDEN)
+
+    redis_client: Redis | None = request.app.state.redis
+    if redis_client is None:
+        return JSONResponse({"detail": "Redis is not configured"}, status_code=HTTP_503_SERVICE_UNAVAILABLE)
+
+    enabled = bool(payload.get("enabled"))
+    await redis_client.set("control:kill_switch", "1" if enabled else "0")
+
+    queries: DashboardQueryService = request.app.state.queries
+    action_id = await queries.record_admin_action_start(
+        action="kill_switch",
+        requested_by=str(admin.get("username") or admin.get("email") or "admin"),
+        meta={"enabled": enabled},
+    )
+    await queries.record_admin_action_finish(
+        action_id=action_id,
+        status="success",
+        result={"enabled": enabled},
+    )
+    return JSONResponse({"status": "success", "enabled": enabled})
+
+
+@app.post("/api/admin/audit_integrity")
+async def admin_audit_integrity(request: Request) -> JSONResponse:
+    payload = await request.json()
+    settings: DashboardSettings = request.app.state.settings
+
+    async def runner() -> dict[str, Any]:
+        pg = await _pg_store(settings)
+        try:
+            history_days = max(1, int(payload.get("history_days") or int(payload.get("CANDLE_HISTORY_DAYS", 365))))
+            timeframes = parse_timeframes(payload.get("timeframes"), default=DEFAULT_REQUIRED_TIMEFRAMES)
+            gaps, tolerated = await find_blocking_history_gaps(
+                pg,
+                symbol=settings.symbol,
+                history_days=history_days,
+                timeframes=timeframes,
+            )
+            return {
+                "gaps_found": len(gaps),
+                "tolerated": len(tolerated),
+            }
+        finally:
+            await pg.close()
+
+    return await _run_admin_action(request, action="audit_integrity", payload=payload, runner=runner)
+
+
+@app.post("/api/admin/refresh_candles")
+async def admin_refresh_candles(request: Request) -> JSONResponse:
+    payload = await request.json()
+    settings: DashboardSettings = request.app.state.settings
+    timeframe = normalize_timeframe(str(payload.get("timeframe") or "M15"))
+
+    async def runner() -> dict[str, Any]:
+        pg = await _pg_store(settings)
+        try:
+            history_days = max(1, int(payload.get("history_days") or int(payload.get("CANDLE_HISTORY_DAYS", 365))))
+            inserted = await backfill_deriv_delta(
+                pg,
+                symbol=settings.symbol,
+                timeframes=(timeframe,),
+                history_days=history_days,
+                batch_size=int(payload.get("CANDLE_BACKFILL_BATCH") or 5000),
+                deriv_app_id=payload.get("DERIV_APP_ID") or "1089",
+                deriv_api_token=payload.get("DERIV_API_TOKEN") or "",
+            )
+            return {"timeframe": timeframe, "inserted": inserted}
+        finally:
+            await pg.close()
+
+    return await _run_admin_action(request, action="refresh_candles", payload=payload, runner=runner)
 
 
 @app.get("/api/overview")

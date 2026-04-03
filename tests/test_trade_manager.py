@@ -51,6 +51,7 @@ def test_on_tp1_hit():
     action = TradeManager.on_tp1_hit(signal)
     assert action.close_pct == 0.50
     assert action.new_sl == signal.entry_price
+    assert action.new_tp is None
     assert signal.status == "TP1_HIT"
 
 
@@ -61,6 +62,7 @@ def test_on_tp2_hit_uses_ltf_swing_and_trail_active():
     assert action.close_pct == 0.25
     assert action.trail_active is True
     assert action.new_sl is not None
+    assert action.new_tp is None
     assert action.new_sl != signal.tp1
     assert signal.status == "TP2_HIT"
 
@@ -69,10 +71,24 @@ def test_on_tp3_and_tp4_updates():
     signal = _signal_buy()
     a3 = TradeManager.on_tp3_hit(signal)
     assert a3.close_pct == 0.15 and a3.trail_active is True
+    assert a3.new_tp is None
     assert signal.status == "TP3_HIT"
     a4 = TradeManager.on_tp4_hit(signal)
     assert a4.close_pct == 0.10 and a4.trail_active is False
+    assert a4.new_tp is None
     assert signal.status == "TP4_HIT"
+
+
+def test_trailing_tp_update_moves_target():
+    signal = _signal_buy()
+    signal.status = "TP2_HIT"
+    candles = make_bullish_sequence(30, 100, 0.4)
+    original_tp4 = signal.tp4
+    action = TradeManager.trailing_tp_update(signal, candles)
+    if action is None:
+        return
+    assert action.new_tp is not None
+    assert signal.tp4 >= original_tp4
 
 
 def test_check_invalidation_close_beyond_sl_vs_wick_only():

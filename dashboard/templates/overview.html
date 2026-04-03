@@ -1,6 +1,42 @@
 {% extends "base.html" %}
 {% block content %}
 
+{% if data.warehouse.unresolved_gaps|int > 0 %}
+<section class="alert danger">
+    <strong>Unresolved data gaps detected.</strong>
+    <span>{{ data.warehouse.unresolved_gaps|fmt_int }} gaps still open in the candle warehouse.</span>
+</section>
+{% endif %}
+
+{% if current_user %}
+<section class="admin-actions">
+    <div class="admin-actions-head">
+        <div>
+            <span class="eyebrow">Admin actions</span>
+            <h3>Operational controls</h3>
+        </div>
+        <div class="admin-actions-meta">Authenticated admin session required.</div>
+    </div>
+    <div class="admin-actions-grid">
+        <button
+            class="primary-btn"
+            data-admin-action="fix_gaps"
+            data-confirm="Run gap healing from Deriv now?"
+        >
+            Fix unresolved gaps
+        </button>
+        <button
+            class="toggle-btn"
+            data-admin-action="kill_switch"
+            data-kill-switch="{{ 'on' if kill_switch and kill_switch.enabled else 'off' }}"
+            data-confirm="Toggle the kill switch?"
+        >
+            Kill switch: {{ 'ON' if kill_switch and kill_switch.enabled else 'OFF' }}
+        </button>
+    </div>
+</section>
+{% endif %}
+
 <section class="hero-grid">
     <article class="hero-card large">
         <div class="card-head">

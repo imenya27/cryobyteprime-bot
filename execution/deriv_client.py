@@ -89,6 +89,24 @@ class DerivClient(ExistingClient):  # type: ignore[misc]
         """Sell an open contract."""
         return await self.send({"sell": contract_id, "price": price})
 
+    async def update_stop_loss(self, contract_id: str, stop_loss: float) -> dict:
+        """Update stop-loss for an open contract."""
+        payload = {
+            "contract_update": 1,
+            "contract_id": contract_id,
+            "limit_order": {"stop_loss": float(stop_loss)},
+        }
+        return await self.send(payload)
+
+    async def update_take_profit(self, contract_id: str, take_profit: float) -> dict:
+        """Update take-profit for an open contract."""
+        payload = {
+            "contract_update": 1,
+            "contract_id": contract_id,
+            "limit_order": {"take_profit": float(take_profit)},
+        }
+        return await self.send(payload)
+
     async def get_open_contracts(self) -> list[dict]:
         """Fetch open positions/contracts."""
         response = await self.send({"portfolio": 1})
@@ -119,4 +137,3 @@ class DerivClient(ExistingClient):  # type: ignore[misc]
             await self._ws.close()
             self._ws = None
             logger.info("execution_client_disconnected")
-

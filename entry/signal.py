@@ -9,6 +9,7 @@ from uuid import uuid4
 from analysis.imbalance import FVG
 from analysis.liquidity import LiquidityPool
 from analysis.order_blocks import OrderBlock
+from config import SYMBOL
 from utils.math_utils import calculate_rr
 
 
@@ -35,6 +36,7 @@ class TradeSignal:
     status: str = "PENDING"
     rr_ratio: float = 0.0
     signal_id: str = field(default_factory=lambda: str(uuid4()))
+    symbol: str = SYMBOL
 
     def __post_init__(self) -> None:
         if self.rr_ratio == 0.0:
@@ -53,4 +55,3 @@ class TradeSignal:
             if not (self.tp1 < self.entry_price):
                 return False
         return self.rr_ratio >= 2.0
-

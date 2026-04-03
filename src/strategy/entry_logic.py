@@ -174,11 +174,29 @@ def evaluate_entry_sequence(
       - RR floor is enforced at 1:2 as specified by R75_Base_Layer_v1.0.
       - Risk is flat 1.0% per trade.
     """
-    # Base layer master bias comes from M15 in this stage.
+    # Base layer master bias comes from H1, and M15 must align.
+    master_bias_int = _bias_to_int(h1_bias)
+    if master_bias_int == 0:
+        return EntryDecision(
+            all_passed=False,
+            failed_step=0,
+            reason="STEP0_FAIL: H1 bias NEUTRAL — wait for structure",
+        )
+
     m15_bias_int = _bias_to_int(htf_bias_15m)
     if m15_bias_int == 0:
-        # Fallback for callers still routing H1/H4 fields first.
-        m15_bias_int = _bias_to_int(h1_bias) or _bias_to_int(h4_bias)
+        return EntryDecision(
+            all_passed=False,
+            failed_step=1,
+            reason="STEP1_FAIL: M15 bias NEUTRAL — wait for structure",
+        )
+
+    if m15_bias_int != master_bias_int:
+        return EntryDecision(
+            all_passed=False,
+            failed_step=1,
+            reason="STEP1_FAIL: M15 bias not aligned with H1 bias",
+        )
 
     zone_top, zone_bottom, zone_type = _pick_zone(
         h1_fvg_context=h1_fvg_context,
