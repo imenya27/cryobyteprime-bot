@@ -736,6 +736,13 @@ body::after {
     margin-bottom: 9px;
 }
 
+.subtle-split {
+    height: 1px;
+    width: 100%;
+    background: rgba(255, 255, 255, 0.06);
+    margin: 10px 0 12px;
+}
+
 .hero-card h3,
 .panel-card h3 {
     font-size: 1.08rem;

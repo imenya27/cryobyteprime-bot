@@ -4,13 +4,21 @@
 <section class="hero-grid startup-hero-grid">
     <article class="hero-card large">
         <div class="card-head">
-            <span class="eyebrow">Startup readiness</span>
-            <span class="status-pill {{ 'ok' if data.summary.all_ready else 'danger' }}">
-                {{ 'ready' if data.summary.all_ready else 'not ready' }}
+            <span class="eyebrow">Strategy readiness</span>
+            <span class="status-pill {{ 'ok' if data.summary.strategy_ready else 'danger' }}">
+                {{ 'ready' if data.summary.strategy_ready else 'not ready' }}
             </span>
         </div>
-        <h2>{{ data.summary.unresolved_gaps|fmt_int }} unresolved gaps &middot; {{ data.summary.tolerated_gaps|fmt_int }} tolerated across {{ data.summary.total_frames|fmt_int }} frames.</h2>
-        <p class="lede">The startup audit verifies that each timeframe has resolved its data gaps before the live bot begins trading. Tolerated gaps are acknowledged but harmless.</p>
+        <h2>{{ data.summary.strategy_unresolved_gaps|fmt_int }} unresolved gaps &middot; {{ data.summary.strategy_tolerated_gaps|fmt_int }} tolerated across {{ data.summary.required_total|fmt_int }} frames.</h2>
+        <p class="lede">Strategy readiness gates only the required frames (H1/M15/M1). Storage frames are tracked separately for scalability.</p>
+        <div class="subtle-split"></div>
+        <div class="card-head">
+            <span class="eyebrow">Warehouse readiness</span>
+            <span class="status-pill {{ 'ok' if data.summary.warehouse_ready else 'warn' }}">
+                {{ 'ready' if data.summary.warehouse_ready else 'not ready' }}
+            </span>
+        </div>
+        <p class="lede">{{ data.summary.warehouse_unresolved_gaps|fmt_int }} unresolved gaps &middot; {{ data.summary.warehouse_tolerated_gaps|fmt_int }} tolerated across {{ data.summary.warehouse_frames_total|fmt_int }} storage frames.</p>
         <div class="hero-stat-row">
             <div class="hero-stat">
                 <span>Frames audited</span>
@@ -79,12 +87,20 @@
         <strong>{{ data.summary.unresolved_gaps|fmt_int }}</strong>
     </article>
     <article class="metric-card">
-        <span class="metric-label">Frames ready</span>
-        <strong>{{ data.summary.frames_ready|fmt_int }}</strong>
+        <span class="metric-label">Strategy frames ready</span>
+        <strong>{{ data.summary.required_ready|fmt_int }}</strong>
     </article>
     <article class="metric-card">
-        <span class="metric-label">Frames total</span>
-        <strong>{{ data.summary.total_frames|fmt_int }}</strong>
+        <span class="metric-label">Strategy frames total</span>
+        <strong>{{ data.summary.required_total|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Warehouse frames ready</span>
+        <strong>{{ data.summary.warehouse_frames_ready|fmt_int }}</strong>
+    </article>
+    <article class="metric-card">
+        <span class="metric-label">Warehouse frames total</span>
+        <strong>{{ data.summary.warehouse_frames_total|fmt_int }}</strong>
     </article>
 </section>
 

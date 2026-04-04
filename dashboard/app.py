@@ -506,10 +506,7 @@ def _normalize_overview_payload(data: dict[str, Any]) -> dict[str, Any]:
 def _normalize_startup_payload(data: dict[str, Any]) -> dict[str, Any]:
     handoff = data.get("handoff") or []
     gaps = data.get("gaps") or []
-    required_ready = int(_coalesce(data.get("summary"), "required_ready", default=0) or 0)
-    required_total = int(_coalesce(data.get("summary"), "required_total", default=0) or 0)
-    storage_ready = int(_coalesce(data.get("summary"), "storage_ready", default=0) or 0)
-    storage_total = int(_coalesce(data.get("summary"), "storage_total", default=0) or 0)
+    candles = data.get("candles") or []
     tolerated_gaps = int(_coalesce(data.get("summary"), "tolerated_gaps", default=0) or 0)
     unresolved_gaps = int(_coalesce(data.get("summary"), "unresolved_gaps", default=0) or 0)
     total_audits = len(gaps)
@@ -524,12 +521,35 @@ def _normalize_startup_payload(data: dict[str, Any]) -> dict[str, Any]:
         "M1": 60,
     }
 
+    def _normalize_tf(value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            return normalize_timeframe(text)
+        except ValueError:
+            return text
+
+    def _normalize_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        normalized: list[dict[str, Any]] = []
+        for row in rows:
+            tf_norm = _normalize_tf(row.get("timeframe"))
+            if tf_norm and tf_norm != row.get("timeframe"):
+                row = {**row, "timeframe": tf_norm}
+            normalized.append(row)
+        return normalized
+
+    handoff = _normalize_rows(handoff)
+    gaps = _normalize_rows(gaps)
+
     def _gap_bars(row: dict[str, Any]) -> int | None:
         bars = _coalesce(row, "gap_bars", "missing_bars")
         if bars is not None:
             return bars
         gap_seconds = _coalesce(row, "gap_seconds")
-        tf = row.get("timeframe")
+        tf = _normalize_tf(row.get("timeframe"))
         if gap_seconds is None or tf not in timeframe_seconds:
             return None
         step = timeframe_seconds[tf]
@@ -581,15 +601,86 @@ def _normalize_startup_payload(data: dict[str, Any]) -> dict[str, Any]:
         for row in handoff
     ]
 
+    def _role_value(row: dict[str, Any]) -> str:
+        return str(row.get("timeframe_role") or "").strip().lower()
+
+    handoff_timeframes = {row.get("timeframe") for row in handoff if row.get("timeframe")}
+    role_required = [row for row in handoff if _role_value(row) == "strategy_required"]
+    if role_required:
+        required_timeframes = {row.get("timeframe") for row in role_required if row.get("timeframe")}
+    else:
+        required_timeframes = set(DEFAULT_REQUIRED_TIMEFRAMES)
+
+    if not required_timeframes:
+        required_timeframes = set(DEFAULT_REQUIRED_TIMEFRAMES)
+
+    required_ready = sum(
+        1 for row in handoff
+        if row.get("timeframe") in required_timeframes and row.get("handoff_ready")
+    )
+    required_total = len(required_timeframes)
+
+    storage_timeframes = handoff_timeframes.difference(required_timeframes)
+    storage_ready_now = sum(
+        1 for row in handoff
+        if row.get("timeframe") in storage_timeframes and row.get("handoff_ready")
+    )
+    storage_ready_total = len(storage_timeframes)
+
+    strategy_unresolved = len(
+        [
+            row for row in gaps
+            if row.get("gap_status") == "unresolved_data_gap"
+            and row.get("timeframe") in required_timeframes
+        ]
+    )
+    strategy_tolerated = len(
+        [
+            row for row in gaps
+            if row.get("gap_status") == "tolerated_broker_gap"
+            and row.get("timeframe") in required_timeframes
+        ]
+    )
+    storage_unresolved = len(
+        [
+            row for row in gaps
+            if row.get("gap_status") == "unresolved_data_gap"
+            and row.get("timeframe") in storage_timeframes
+        ]
+    )
+    storage_tolerated = len(
+        [
+            row for row in gaps
+            if row.get("gap_status") == "tolerated_broker_gap"
+            and row.get("timeframe") in storage_timeframes
+        ]
+    )
+
     return {
         "summary": {
             "all_ready": required_total == 0 or (required_ready == required_total and unresolved_gaps == 0),
-            "frames_ready": required_ready + storage_ready,
+            "frames_ready": required_ready + storage_ready_now,
             "resolved_gaps": max(total_audits - tolerated_gaps - unresolved_gaps, 0),
             "tolerated_gaps": tolerated_gaps,
             "total_audits": total_audits,
             "total_frames": total_frames,
             "unresolved_gaps": unresolved_gaps,
+            "required_ready": required_ready,
+            "required_total": required_total,
+            "strategy_ready": (
+                required_total == 0
+                or (required_ready == required_total and strategy_unresolved == 0)
+            ),
+            "strategy_unresolved_gaps": strategy_unresolved,
+            "strategy_tolerated_gaps": strategy_tolerated,
+            "warehouse_ready": (
+                storage_ready_total == 0
+                or (storage_ready_now == storage_ready_total and storage_unresolved == 0)
+            ),
+            "warehouse_frames_ready": storage_ready_now,
+            "warehouse_frames_total": storage_ready_total,
+            "warehouse_unresolved_gaps": storage_unresolved,
+            "warehouse_tolerated_gaps": storage_tolerated,
         },
         "latest_gap": gap_audits[0] if gap_audits else None,
         "frame_readiness": [{"timeframe": row.get("timeframe"), "is_ready": bool(row.get("handoff_ready"))} for row in handoff],
