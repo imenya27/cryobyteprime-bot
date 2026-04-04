@@ -658,7 +658,8 @@ def _normalize_startup_payload(data: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "summary": {
-            "all_ready": required_total == 0 or (required_ready == required_total and unresolved_gaps == 0),
+            # Readiness is driven by handoff availability; gap audits are advisory only.
+            "all_ready": required_total == 0 or (required_ready == required_total),
             "frames_ready": required_ready + storage_ready_now,
             "resolved_gaps": max(total_audits - tolerated_gaps - unresolved_gaps, 0),
             "tolerated_gaps": tolerated_gaps,
@@ -667,15 +668,12 @@ def _normalize_startup_payload(data: dict[str, Any]) -> dict[str, Any]:
             "unresolved_gaps": unresolved_gaps,
             "required_ready": required_ready,
             "required_total": required_total,
-            "strategy_ready": (
-                required_total == 0
-                or (required_ready == required_total and strategy_unresolved == 0)
-            ),
+            "strategy_ready": (required_total == 0 or (required_ready == required_total)),
             "strategy_unresolved_gaps": strategy_unresolved,
             "strategy_tolerated_gaps": strategy_tolerated,
             "warehouse_ready": (
                 storage_ready_total == 0
-                or (storage_ready_now == storage_ready_total and storage_unresolved == 0)
+                or (storage_ready_now == storage_ready_total)
             ),
             "warehouse_frames_ready": storage_ready_now,
             "warehouse_frames_total": storage_ready_total,

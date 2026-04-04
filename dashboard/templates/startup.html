@@ -3,6 +3,7 @@
 
 <section class="hero-grid startup-hero-grid">
     <article class="hero-card large">
+        <div class="notice-pill">Gap policy is allow; gaps are advisory only.</div>
         <div class="card-head">
             <span class="eyebrow">Strategy readiness</span>
             <span class="status-pill {{ 'ok' if data.summary.strategy_ready else 'danger' }}">
@@ -10,7 +11,7 @@
             </span>
         </div>
         <h2>{{ data.summary.strategy_unresolved_gaps|fmt_int }} unresolved gaps &middot; {{ data.summary.strategy_tolerated_gaps|fmt_int }} tolerated across {{ data.summary.required_total|fmt_int }} frames.</h2>
-        <p class="lede">Strategy readiness gates only the required frames (H1/M15/M1). Storage frames are tracked separately for scalability.</p>
+        <p class="lede">Strategy readiness reflects required frame availability (H1/M15/M1). Gaps are advisory and tracked separately.</p>
         <div class="subtle-split"></div>
         <div class="card-head">
             <span class="eyebrow">Warehouse readiness</span>
@@ -18,7 +19,7 @@
                 {{ 'ready' if data.summary.warehouse_ready else 'not ready' }}
             </span>
         </div>
-        <p class="lede">{{ data.summary.warehouse_unresolved_gaps|fmt_int }} unresolved gaps &middot; {{ data.summary.warehouse_tolerated_gaps|fmt_int }} tolerated across {{ data.summary.warehouse_frames_total|fmt_int }} storage frames.</p>
+        <p class="lede">{{ data.summary.warehouse_unresolved_gaps|fmt_int }} unresolved gaps &middot; {{ data.summary.warehouse_tolerated_gaps|fmt_int }} tolerated across {{ data.summary.warehouse_frames_total|fmt_int }} storage frames (advisory).</p>
         <div class="hero-stat-row">
             <div class="hero-stat">
                 <span>Frames audited</span>

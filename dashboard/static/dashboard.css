@@ -743,6 +743,21 @@ body::after {
     margin: 10px 0 12px;
 }
 
+.notice-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.8rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.74rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    background: rgba(0, 229, 160, 0.12);
+    color: rgba(0, 229, 160, 0.95);
+    border: 1px solid rgba(0, 229, 160, 0.28);
+    margin-bottom: 0.75rem;
+}
+
 .hero-card h3,
 .panel-card h3 {
     font-size: 1.08rem;
