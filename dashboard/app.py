@@ -515,13 +515,45 @@ def _normalize_startup_payload(data: dict[str, Any]) -> dict[str, Any]:
     total_audits = len(gaps)
     total_frames = len(handoff)
 
+    timeframe_seconds = {
+        "D": 86400,
+        "H4": 14400,
+        "H1": 3600,
+        "M15": 900,
+        "M5": 300,
+        "M1": 60,
+    }
+
+    def _gap_bars(row: dict[str, Any]) -> int | None:
+        bars = _coalesce(row, "gap_bars", "missing_bars")
+        if bars is not None:
+            return bars
+        gap_seconds = _coalesce(row, "gap_seconds")
+        tf = row.get("timeframe")
+        if gap_seconds is None or tf not in timeframe_seconds:
+            return None
+        step = timeframe_seconds[tf]
+        return max(int(int(gap_seconds) // step), 0)
+
     gap_audits = [
         {
             "detected_at": _coalesce(row, "updated_at", "detected_at"),
             "timeframe": row.get("timeframe"),
-            "gap_start": _coalesce(row, "gap_start", "gap_start_time"),
-            "gap_end": _coalesce(row, "gap_end", "gap_end_time"),
-            "gap_bars": _coalesce(row, "gap_bars", "missing_bars"),
+            "gap_start": _coalesce(
+                row,
+                "gap_start",
+                "gap_start_time",
+                "start_open_time",
+                "start_time",
+            ),
+            "gap_end": _coalesce(
+                row,
+                "gap_end",
+                "gap_end_time",
+                "end_open_time",
+                "end_time",
+            ),
+            "gap_bars": _gap_bars(row),
             "status": (
                 "unresolved"
                 if row.get("gap_status") == "unresolved_data_gap"
