@@ -300,6 +300,25 @@ def _partition_runtime_gaps(
     return critical, historical
 
 
+def _filter_historical_gaps_for_heal(
+    *,
+    gaps: list[GapInfo],
+    frames: dict[str, object],
+    window_hours: int,
+) -> list[GapInfo]:
+    if not gaps:
+        return []
+    latest_epoch_s = 0
+    for frame in frames.values():
+        if frame is None or len(frame) == 0:
+            continue
+        latest_epoch_s = max(latest_epoch_s, int(frame["epoch"].iloc[-1]))
+    if latest_epoch_s <= 0:
+        return []
+    cutoff = latest_epoch_s - int(window_hours) * 3600
+    return [gap for gap in gaps if int(gap.next_epoch_s) >= int(cutoff)]
+
+
 def _history_window_bounds_ms(
     *,
     now_ms: int,
@@ -1547,6 +1566,15 @@ async def main() -> None:
         default=60,
         minimum=1,
     )
+    gap_heal_historical_on_reconnect = _as_bool(
+        os.getenv("CANDLE_GAP_HEAL_HISTORICAL_ON_RECONNECT"),
+        default=True,
+    )
+    gap_heal_historical_window_hours = _as_int(
+        os.getenv("CANDLE_GAP_HEAL_HISTORICAL_WINDOW_HOURS"),
+        default=48,
+        minimum=1,
+    )
     historical_replay_persist_detectors = _as_bool(
         os.getenv("HISTORICAL_REPLAY_PERSIST_DETECTORS"),
         default=False,
@@ -2023,7 +2051,12 @@ async def main() -> None:
                 )
         return repaired
 
-    async def _ensure_runtime_gaps_healed(reason: str) -> bool:
+    async def _ensure_runtime_gaps_healed(
+        reason: str,
+        *,
+        heal_historical: bool = False,
+        force_heal: bool = False,
+    ) -> bool:
         nonlocal gap_blocked, last_gap_heal_attempt_monotonic
         if pg_store is None or persistence_mode != "active":
             return True
@@ -2045,6 +2078,22 @@ async def main() -> None:
             reason=reason,
         )
 
+        historical_heal_enabled = bool(heal_historical)
+        historical_heal_gaps: list[GapInfo] = []
+        if historical_heal_enabled and historical_gaps:
+            historical_heal_gaps = _filter_historical_gaps_for_heal(
+                gaps=historical_gaps,
+                frames=frames,
+                window_hours=gap_heal_historical_window_hours,
+            )
+            if historical_heal_gaps:
+                log.info(
+                    "runtime_historical_gap_heal_requested",
+                    reason=reason,
+                    gaps=len(historical_heal_gaps),
+                    window_hours=gap_heal_historical_window_hours,
+                )
+
         if historical_gaps:
             log.warning(
                 "runtime_historical_gaps_detected",
@@ -2055,30 +2104,36 @@ async def main() -> None:
                 timeframes=sorted({g.timeframe for g in historical_gaps}),
             )
 
-        if not critical_gaps:
+        if not critical_gaps and not historical_heal_gaps:
             if gap_blocked:
                 log.info("runtime_gap_gate_cleared", reason=reason)
             gap_blocked = False
             return True
 
-        if gap_policy != "block":
+        blocking_required = gap_policy == "block" and bool(critical_gaps)
+        if not blocking_required:
             log.warning(
                 "runtime_critical_gaps_non_blocking",
                 reason=reason,
                 critical_gaps=len(critical_gaps),
                 historical_gaps=len(historical_gaps),
             )
-            return True
-
-        gap_blocked = True
-        log.warning(
-            "runtime_gap_gate_blocked",
-            reason=reason,
-            critical_gaps=len(critical_gaps),
-            historical_gaps=len(historical_gaps),
-        )
+            if not force_heal and not historical_heal_gaps:
+                return True
+            gap_blocked = False
+        else:
+            gap_blocked = True
+            log.warning(
+                "runtime_gap_gate_blocked",
+                reason=reason,
+                critical_gaps=len(critical_gaps),
+                historical_gaps=len(historical_gaps),
+            )
         if gap_healing_lock.locked():
-            return False
+            if blocking_required:
+                return False
+            log.info("runtime_gap_heal_skipped_lock", reason=reason)
+            return True
         loop = asyncio.get_running_loop()
         now_monotonic = loop.time()
         elapsed = now_monotonic - last_gap_heal_attempt_monotonic
@@ -2089,7 +2144,7 @@ async def main() -> None:
                 wait_seconds=round(gap_heal_cooldown_sec - elapsed, 2),
                 critical_gaps=len(critical_gaps),
             )
-            return False
+            return False if blocking_required else True
 
         async with gap_healing_lock:
             last_gap_heal_attempt_monotonic = loop.time()
@@ -2098,14 +2153,18 @@ async def main() -> None:
             total_reconstructed = 0
             remaining_critical = list(critical_gaps)
             remaining_historical = list(historical_gaps)
+            remaining_historical_heal = list(historical_heal_gaps)
 
             for attempt in range(1, gap_heal_retries + 1):
                 inserted = 0
                 try:
+                    gaps_to_heal = remaining_critical + remaining_historical_heal
+                    if not gaps_to_heal:
+                        return True
                     inserted = await heal_gaps_from_deriv(
                         pg_store,
                         symbol=symbol,
-                        gaps=remaining_critical,
+                        gaps=gaps_to_heal,
                         deriv_app_id=deriv_app_id,
                         deriv_api_token=deriv_api_token,
                         batch_size=backfill_batch,
@@ -2138,6 +2197,14 @@ async def main() -> None:
                     lookback_bars_by_label=critical_lookbacks,
                     tail_buffer_bars=gap_tail_buffer_bars,
                 )
+                if historical_heal_enabled:
+                    remaining_historical_heal = _filter_historical_gaps_for_heal(
+                        gaps=remaining_historical,
+                        frames=frames_after,
+                        window_hours=gap_heal_historical_window_hours,
+                    )
+                else:
+                    remaining_historical_heal = []
                 await _persist_runtime_gap_audits(
                     critical_gaps=remaining_critical,
                     historical_gaps=remaining_historical,
@@ -2158,16 +2225,27 @@ async def main() -> None:
                     await asyncio.sleep(backoff_seconds)
                     backoff_seconds = min(backoff_seconds * 2, 60)
 
-            gap_blocked = True
+            if blocking_required:
+                gap_blocked = True
+                log.warning(
+                    "runtime_gap_gate_still_blocked",
+                    critical_gaps=len(remaining_critical),
+                    historical_gaps=len(remaining_historical),
+                    retries=gap_heal_retries,
+                    inserted=total_inserted,
+                    reconstructed=total_reconstructed,
+                )
+                return False
+
             log.warning(
-                "runtime_gap_gate_still_blocked",
+                "runtime_gap_heal_incomplete_non_blocking",
                 critical_gaps=len(remaining_critical),
                 historical_gaps=len(remaining_historical),
                 retries=gap_heal_retries,
                 inserted=total_inserted,
                 reconstructed=total_reconstructed,
             )
-            return False
+            return True
 
     async def _on_candle_closed(label: str, candle: dict):
         await _persist_live_candle(label, candle)
@@ -2329,7 +2407,11 @@ async def main() -> None:
         candle_handler.reset()
         if persistence_mode == "active" and pg_store is not None:
             await _hydrate_candle_windows_from_pg("reconnect")
-            await _ensure_runtime_gaps_healed("reconnect")
+            await _ensure_runtime_gaps_healed(
+                "reconnect",
+                heal_historical=gap_heal_historical_on_reconnect,
+                force_heal=True,
+            )
         if execution_gateway.enabled and detector.open_trades:
             detector.pending_sweeps.clear()
             detector.seen_sweeps.clear()

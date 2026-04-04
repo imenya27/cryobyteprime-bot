@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,10 +25,20 @@ from dashboard.queries import DashboardQueryService
 from services.candle_backfill_service import (
     backfill_deriv_delta,
     find_blocking_history_gaps,
+    find_runtime_gaps,
     heal_gaps_from_deriv,
+    load_runtime_dataframes,
 )
 from services.historical_replay_service import run_historical_replay_once
-from src.persistence.candle_history import DEFAULT_REQUIRED_TIMEFRAMES, parse_timeframes, normalize_timeframe
+from src.persistence.candle_history import (
+    DEFAULT_REQUIRED_TIMEFRAMES,
+    LABEL_TO_TF,
+    MissingSegment,
+    classify_tolerated_segments,
+    detect_gaps,
+    normalize_timeframe,
+    parse_timeframes,
+)
 from src.persistence.postgres_store import PostgresStore
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1041,12 +1052,14 @@ async def admin_fix_gaps(request: Request) -> JSONResponse:
                 history_days=history_days,
                 timeframes=timeframes,
             )
+            deriv_app_id = payload.get("DERIV_APP_ID") or os.getenv("DERIV_APP_ID") or "1089"
+            deriv_api_token = payload.get("DERIV_API_TOKEN") or os.getenv("DERIV_API_TOKEN") or ""
             healed = await heal_gaps_from_deriv(
                 pg,
                 symbol=settings.symbol,
                 gaps=gaps,
-                deriv_app_id=payload.get("DERIV_APP_ID") or "1089",
-                deriv_api_token=payload.get("DERIV_API_TOKEN") or "",
+                deriv_app_id=deriv_app_id,
+                deriv_api_token=deriv_api_token,
                 batch_size=int(payload.get("CANDLE_BACKFILL_BATCH") or 5000),
             )
             return {
@@ -1058,6 +1071,125 @@ async def admin_fix_gaps(request: Request) -> JSONResponse:
             await pg.close()
 
     return await _run_admin_action(request, action="fix_gaps", payload=payload, runner=runner)
+
+
+@app.post("/api/admin/heal_runtime_gaps")
+async def admin_heal_runtime_gaps(request: Request) -> JSONResponse:
+    payload = await request.json()
+    settings: DashboardSettings = request.app.state.settings
+
+    async def runner() -> dict[str, Any]:
+        pg = await _pg_store(settings)
+        try:
+            history_days = max(1, int(payload.get("history_days") or int(os.getenv("CANDLE_HISTORY_DAYS", 365))))
+            m1_runtime_window_days = max(
+                1, int(payload.get("M1_RUNTIME_WINDOW_DAYS") or int(os.getenv("M1_RUNTIME_WINDOW_DAYS", 30)))
+            )
+            timeframes = parse_timeframes(payload.get("timeframes"), default=DEFAULT_REQUIRED_TIMEFRAMES)
+            frames = await load_runtime_dataframes(
+                pg,
+                symbol=settings.symbol,
+                history_days=history_days,
+                m1_runtime_window_days=m1_runtime_window_days,
+                timeframes=timeframes,
+            )
+            gaps = find_runtime_gaps(frames)
+            deriv_app_id = payload.get("DERIV_APP_ID") or os.getenv("DERIV_APP_ID") or "1089"
+            deriv_api_token = payload.get("DERIV_API_TOKEN") or os.getenv("DERIV_API_TOKEN") or ""
+            healed = await heal_gaps_from_deriv(
+                pg,
+                symbol=settings.symbol,
+                gaps=gaps,
+                deriv_app_id=deriv_app_id,
+                deriv_api_token=deriv_api_token,
+                batch_size=int(payload.get("CANDLE_BACKFILL_BATCH") or 5000),
+            )
+
+            frames_after = await load_runtime_dataframes(
+                pg,
+                symbol=settings.symbol,
+                history_days=history_days,
+                m1_runtime_window_days=m1_runtime_window_days,
+                timeframes=timeframes,
+            )
+            frames_by_tf: dict[str, Any] = {}
+            for label, df in frames_after.items():
+                tf = LABEL_TO_TF.get(label)
+                if not tf:
+                    continue
+                frames_by_tf[normalize_timeframe(tf)] = df
+
+            audit_summary: dict[str, dict[str, int]] = {}
+            for tf in timeframes:
+                tf_norm = normalize_timeframe(tf)
+                df = frames_by_tf.get(tf_norm)
+                gaps_tf = detect_gaps(df, tf_norm) if df is not None else []
+                segments = [
+                    MissingSegment(
+                        timeframe=tf_norm,
+                        start_epoch_s=int(gap.prev_epoch_s),
+                        end_epoch_s=int(gap.next_epoch_s),
+                        kind="internal",
+                        gap_seconds=int(gap.gap_seconds),
+                    )
+                    for gap in gaps_tf
+                ]
+                tolerated, blocking = classify_tolerated_segments(
+                    segments,
+                    frames_by_timeframe=frames_by_tf,
+                )
+                rows: list[dict[str, Any]] = []
+                for detail in tolerated:
+                    rows.append(
+                        {
+                            "gap_kind": "runtime_gap",
+                            "gap_status": "tolerated_broker_gap",
+                            "start_ms": int(detail["start_epoch_s"]) * 1000,
+                            "end_ms": int(detail["end_epoch_s"]) * 1000,
+                            "gap_seconds": int(detail["gap_seconds"]),
+                            "supported_by": detail.get("supported_by"),
+                            "details": {
+                                "scope": "runtime",
+                                "bucket": "admin",
+                                "reason": "dashboard_heal_runtime_gaps",
+                                "tolerance_reason": detail.get("tolerance_reason"),
+                            },
+                        }
+                    )
+                for segment in blocking:
+                    rows.append(
+                        {
+                            "gap_kind": "runtime_gap",
+                            "gap_status": "unresolved_data_gap",
+                            "start_ms": int(segment.start_epoch_s) * 1000,
+                            "end_ms": int(segment.end_epoch_s) * 1000,
+                            "gap_seconds": int(segment.gap_seconds),
+                            "supported_by": None,
+                            "details": {
+                                "scope": "runtime",
+                                "bucket": "admin",
+                                "reason": "dashboard_heal_runtime_gaps",
+                            },
+                        }
+                    )
+                await pg.replace_gap_audits(
+                    symbol=settings.symbol,
+                    timeframe=tf_norm,
+                    mode="live_detection",
+                    detected_by="runtime_gap_check",
+                    rows=rows,
+                )
+                audit_summary[tf_norm] = {"tolerated": len(tolerated), "blocking": len(blocking)}
+
+            return {
+                "gaps_found": len(gaps),
+                "healed": healed,
+                "audit": audit_summary,
+            }
+        finally:
+            await pg.close()
+
+    return await _run_admin_action(request, action="heal_runtime_gaps", payload=payload, runner=runner)
 
 
 @app.post("/api/admin/replay")

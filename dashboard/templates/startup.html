@@ -93,13 +93,27 @@
     <div class="admin-actions-head">
         <div>
             <span class="eyebrow">Admin actions</span>
-            <h3>Replay control</h3>
+            <h3>Startup controls</h3>
         </div>
-        <div class="admin-actions-meta">Trigger historical replay on demand.</div>
+        <div class="admin-actions-meta">Heal gaps or trigger historical replay.</div>
     </div>
     <div class="admin-actions-grid">
         <button
             class="primary-btn"
+            data-admin-action="fix_gaps"
+            data-confirm="Run history gap healing from Deriv now?"
+        >
+            Heal history gaps
+        </button>
+        <button
+            class="toggle-btn"
+            data-admin-action="heal_runtime_gaps"
+            data-confirm="Heal runtime gaps from Deriv now?"
+        >
+            Heal runtime gaps
+        </button>
+        <button
+            class="toggle-btn"
             data-admin-action="replay"
             data-confirm="Trigger historical replay now?"
         >
