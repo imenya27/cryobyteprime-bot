@@ -14,6 +14,11 @@ STATUS_PRIORITY = {"unresolved_data_gap": 0, "tolerated_broker_gap": 1}
 
 
 def _json_safe(value: Any) -> Any:
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            return value.decode("utf-8")
+        except Exception:
+            return value.hex()
     if isinstance(value, datetime):
         return value.astimezone(timezone.utc).isoformat()
     if isinstance(value, date):

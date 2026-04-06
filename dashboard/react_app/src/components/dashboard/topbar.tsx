@@ -4,7 +4,7 @@ import { SessionChip } from "./session-chip";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { apiGet, apiPost } from "@/lib/api";
@@ -25,13 +25,34 @@ export function Topbar({ title, eyebrow, onMenuClick }: TopbarProps) {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [countdown, setCountdown] = useState(15);
 
+  const normalizeExecutionMode = useCallback(
+    (mode?: string | null) => {
+      if (!mode) return "detect_only";
+      const cleaned = String(mode).toLowerCase();
+      if (cleaned === "execute_live" || cleaned === "execute_demo") {
+        return (session?.env || "").toLowerCase() === "demo"
+          ? "demo_execution"
+          : "live_execution";
+      }
+      if (cleaned === "demo") return "demo_execution";
+      if (cleaned === "live") return "live_execution";
+      if (cleaned === "detect") return "detect_only";
+      return cleaned;
+    },
+    [session?.env],
+  );
+
+  const triggerRefresh = useCallback(() => {
+    window.dispatchEvent(new CustomEvent("dashboard:refresh"));
+  }, []);
+
   useEffect(() => {
     if (!autoRefresh) return;
     
     const timer = setInterval(() => {
       setCountdown((prev) => {
         if (prev <= 1) {
-          // Trigger refresh logic here in a real app
+          triggerRefresh();
           return 15;
         }
         return prev - 1;
@@ -60,13 +81,12 @@ export function Topbar({ title, eyebrow, onMenuClick }: TopbarProps) {
     if (control) {
       setKillSwitch(Boolean(control.kill_switch));
       setPause(Boolean(control.pause));
-      if (control.execution_effective) {
-        setExecutionMode(control.execution_effective);
-      } else if (control.execution_mode) {
-        setExecutionMode(control.execution_mode);
-      }
+      const nextMode = normalizeExecutionMode(
+        control.execution_effective || control.execution_mode,
+      );
+      setExecutionMode(nextMode);
     }
-  }, [session]);
+  }, [session, normalizeExecutionMode]);
 
   const envLabel = useMemo(() => {
     const env = (session?.env || "live").toUpperCase();
@@ -161,7 +181,11 @@ export function Topbar({ title, eyebrow, onMenuClick }: TopbarProps) {
                   key={mode.value}
                   variant={executionMode === mode.value ? "secondary" : "ghost"}
                   size="sm"
-                  className="h-7 px-2 text-[10px]"
+                  aria-pressed={executionMode === mode.value}
+                  className={cn(
+                    "h-7 px-2 text-[10px]",
+                    executionMode !== mode.value && "text-muted-foreground opacity-70 hover:text-foreground",
+                  )}
                   onClick={() => handleExecutionMode(mode.value)}
                 >
                   {mode.label}
@@ -209,7 +233,11 @@ export function Topbar({ title, eyebrow, onMenuClick }: TopbarProps) {
         <div className="w-[1px] h-6 bg-border/50 hidden sm:block" />
         
         <div className="flex items-center gap-3">
-          <button className="text-muted-foreground hover:text-primary transition-colors">
+          <button
+            className="text-muted-foreground hover:text-primary transition-colors"
+            onClick={triggerRefresh}
+            title="Refresh"
+          >
             <RefreshCw className="w-4 h-4" />
           </button>
           

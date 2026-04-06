@@ -4,6 +4,10 @@ import { apiGet } from "./api";
 type Overview = {
   pnl: number;
   balance: number;
+  initialBalance: number;
+  accountEnv: string;
+  accountLogin: string;
+  accountCurrency: string;
   winRate: number;
   openTrades: number;
   activeModels: number;
@@ -108,6 +112,10 @@ type DashboardState = {
 const DEFAULT_OVERVIEW: Overview = {
   pnl: 0,
   balance: 0,
+  initialBalance: 0,
+  accountEnv: "",
+  accountLogin: "",
+  accountCurrency: "",
   winRate: 0,
   openTrades: 0,
   activeModels: 0,
@@ -221,6 +229,7 @@ function timeframeSeconds(tf: string): number {
 function adaptOverview(overview: any, signals: any, trades: any, activity: any): Overview {
   const summary = overview?.summary ?? {};
   const runtime = overview?.runtime ?? {};
+  const deployment = overview?.deployment ?? {};
   const positionSummary = overview?.position_summary ?? {};
   const signalBreakdown = overview?.signal_breakdown ?? [];
   const latestSignal = overview?.latest_signal ?? null;
@@ -274,13 +283,17 @@ function adaptOverview(overview: any, signals: any, trades: any, activity: any):
   return {
     pnl: asNumber(positionSummary.total_pnl, 0),
     balance: asNumber(runtime.balance, 0),
+    initialBalance: asNumber(runtime.initial_balance, 0),
+    accountEnv: asString(deployment.broker_environment || deployment.environment, ""),
+    accountLogin: asString(deployment.login_id, ""),
+    accountCurrency: asString(deployment.currency, ""),
     winRate: asNumber(positionSummary.win_rate, 0),
     openTrades: asNumber(runtime.open_trades_count, 0),
     activeModels: signalBreakdown.length,
     signalsToday: signalsTotal,
     systemStatus: unresolved > 0 ? "warn" : "ok",
     warehouseHealth: Math.max(0, 100 - unresolved * 5),
-    lastSignal: asString(latestSignal?.model_code, "—"),
+    lastSignal: asString(latestSignal?.model_code, "-"),
     lastSignalTime,
     recentSignals,
     openPositions,
@@ -486,16 +499,7 @@ export function useDashboardData(): DashboardState {
   const load = useCallback(async () => {
     setState((prev) => ({ ...prev, isLoading: true }));
     try {
-      const [
-        overview,
-        startup,
-        warehouse,
-        signals,
-        trades,
-        persistence,
-        integrity,
-        activity,
-      ] = await Promise.all([
+      const results = await Promise.allSettled([
         apiGet<any>("/api/overview"),
         apiGet<any>("/api/startup"),
         apiGet<any>("/api/candles"),
@@ -505,6 +509,24 @@ export function useDashboardData(): DashboardState {
         apiGet<any>("/api/integrity"),
         apiGet<any>("/api/activity"),
       ]);
+
+      const getValue = <T,>(res: PromiseSettledResult<T>, fallback: T): T =>
+        res.status === "fulfilled" ? res.value : fallback;
+
+      const overview = getValue(results[0], {});
+      const startup = getValue(results[1], {});
+      const warehouse = getValue(results[2], {});
+      const signals = getValue(results[3], {});
+      const trades = getValue(results[4], {});
+      const persistence = getValue(results[5], {});
+      const integrity = getValue(results[6], {});
+      const activity = getValue(results[7], {});
+
+      results.forEach((res, idx) => {
+        if (res.status === "rejected") {
+          console.error("Dashboard endpoint failed", idx, res.reason);
+        }
+      });
 
       setState({
         overview: adaptOverview(overview, signals, trades, activity),
@@ -526,5 +548,14 @@ export function useDashboardData(): DashboardState {
     load();
   }, [load]);
 
+  useEffect(() => {
+    const handler = () => load();
+    window.addEventListener("dashboard:refresh", handler);
+    return () => {
+      window.removeEventListener("dashboard:refresh", handler);
+    };
+  }, [load]);
+
   return state;
 }
+

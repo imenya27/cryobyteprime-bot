@@ -3,12 +3,14 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { DataTable } from "@/components/dashboard/data-table";
 import { StatusPill } from "@/components/dashboard/status-pill";
 import { useDashboardData } from "@/lib/use-dashboard-data";
-import { Activity, BarChart3, Box, Zap } from "lucide-react";
+import { useSession } from "@/lib/use-session";
+import { Activity, Box, Wallet, TrendingUp, Zap } from "lucide-react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChartCard } from "@/components/dashboard/chart-card";
 
 export default function Overview() {
   const { overview, isLoading } = useDashboardData();
+  const { session } = useSession();
 
   if (isLoading) {
     return (
@@ -19,6 +21,20 @@ export default function Overview() {
       </Shell>
     );
   }
+
+  const envSource = String(overview.accountEnv || session?.env || "live").toLowerCase();
+  const envLabel = envSource.includes("demo")
+    ? "Demo"
+    : envSource.includes("live") || envSource.includes("real")
+      ? "Live"
+      : envSource.toUpperCase();
+  const currency = String(overview.accountCurrency || "USD").toUpperCase();
+  const currencyPrefix = currency === "USD" ? "$" : `${currency} `;
+  const formatMoney = (value: number) =>
+    `${value < 0 ? "-" : ""}${currencyPrefix}${Math.abs(value).toFixed(2)}`;
+  const accountBalance = Number.isFinite(overview.balance) ? overview.balance : 0;
+  const accountPnl = overview.initialBalance > 0 ? accountBalance - overview.initialBalance : overview.pnl;
+  const balanceSubtitle = overview.accountLogin ? `Login ${overview.accountLogin}` : currency;
 
   const signalsColumns = [
     { header: "ID", accessorKey: "id" as const, className: "text-primary" },
@@ -57,14 +73,19 @@ export default function Overview() {
 
   return (
     <Shell title="Mission Control" eyebrow="Overview">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4 mb-6">
         <MetricCard
-          title="Daily PnL"
-          value={`$${overview.pnl.toFixed(2)}`}
-          trend={overview.pnl >= 0 ? "up" : "down"}
-          trendValue="12.5%"
-          icon={<BarChart3 className="w-4 h-4" />}
-          valueClassName={overview.pnl >= 0 ? 'text-[#00e5a0]' : 'text-[#ff4060]'}
+          title={`My ${envLabel} Account Balance`}
+          value={formatMoney(accountBalance)}
+          subtitle={balanceSubtitle}
+          icon={<Wallet className="w-4 h-4" />}
+        />
+        <MetricCard
+          title={`My ${envLabel} Account PnL`}
+          value={formatMoney(accountPnl)}
+          trend={accountPnl >= 0 ? "up" : "down"}
+          icon={<TrendingUp className="w-4 h-4" />}
+          valueClassName={accountPnl >= 0 ? 'text-[#00e5a0]' : 'text-[#ff4060]'}
           sparklineData={overview.sparklineData}
         />
         <MetricCard
@@ -126,7 +147,10 @@ export default function Overview() {
               <span className="text-xs font-mono bg-muted/50 px-2 py-1 rounded">{overview.lastSignal}</span>
             </div>
             <div className="pt-4 border-t border-border/50">
-              <button className="w-full py-2 bg-primary/10 text-primary hover:bg-primary/20 transition-colors rounded text-sm font-medium border border-primary/20">
+              <button
+                onClick={() => { window.location.href = "/activity"; }}
+                className="w-full py-2 bg-primary/10 text-primary hover:bg-primary/20 transition-colors rounded text-sm font-medium border border-primary/20"
+              >
                 View Full Logs
               </button>
             </div>

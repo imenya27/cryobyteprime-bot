@@ -4,10 +4,15 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { DataTable } from "@/components/dashboard/data-table";
 import { FreshnessDot } from "@/components/dashboard/freshness-dot";
 import { StatusPill } from "@/components/dashboard/status-pill";
+import { apiPost } from "@/lib/api";
+import { toast } from "sonner";
 import { Database, History } from "lucide-react";
+import { useState } from "react";
 
 export default function Warehouse() {
   const { warehouse, isLoading } = useDashboardData();
+  const [isResyncing, setIsResyncing] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
 
   if (isLoading) {
     return <Shell title="Warehouse" eyebrow="Data"><div className="p-8">Loading...</div></Shell>;
@@ -23,6 +28,35 @@ export default function Warehouse() {
       <span className={row.lag > 0 ? 'text-[#ff4060]' : 'text-[#00e5a0]'}>{row.lag}</span>
     )}
   ];
+
+  const handleResync = async () => {
+    if (isResyncing) return;
+    setIsResyncing(true);
+    try {
+      const frames = warehouse.frames.length
+        ? warehouse.frames.map((frame) => frame.timeframe)
+        : ["M1"];
+      await Promise.all(
+        frames.map((timeframe) => apiPost("/api/admin/refresh_candles", { timeframe }))
+      );
+      toast.success(`Resync started for ${frames.length} frame${frames.length === 1 ? "" : "s"}.`);
+      window.dispatchEvent(new CustomEvent("dashboard:refresh"));
+    } catch (err) {
+      toast.error("Failed to trigger warehouse resync.");
+    } finally {
+      setIsResyncing(false);
+    }
+  };
+
+  const handleClearCache = async () => {
+    if (isClearing) return;
+    setIsClearing(true);
+    try {
+      toast.warning("Clear cache is not wired yet.");
+    } finally {
+      setIsClearing(false);
+    }
+  };
 
   return (
     <Shell title="Warehouse" eyebrow="Data">
@@ -58,10 +92,18 @@ export default function Warehouse() {
             <h3 className="font-semibold mb-4 tracking-tight">Manual Controls</h3>
             <div className="space-y-3">
               <p className="text-sm text-muted-foreground">Admin controls for forcing data warehouse syncs.</p>
-              <button className="w-full py-2 bg-secondary text-secondary-foreground hover:bg-secondary/80 transition-colors rounded text-sm font-medium border border-border/50">
-                Trigger Full Resync
+              <button
+                onClick={handleResync}
+                disabled={isResyncing}
+                className="w-full py-2 bg-secondary text-secondary-foreground hover:bg-secondary/80 transition-colors rounded text-sm font-medium border border-border/50 disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {isResyncing ? "Starting Resync..." : "Trigger Full Resync"}
               </button>
-              <button className="w-full py-2 bg-secondary text-secondary-foreground hover:bg-secondary/80 transition-colors rounded text-sm font-medium border border-border/50">
+              <button
+                onClick={handleClearCache}
+                disabled={isClearing}
+                className="w-full py-2 bg-secondary text-secondary-foreground hover:bg-secondary/80 transition-colors rounded text-sm font-medium border border-border/50 disabled:opacity-60 disabled:cursor-not-allowed"
+              >
                 Clear Cache
               </button>
             </div>

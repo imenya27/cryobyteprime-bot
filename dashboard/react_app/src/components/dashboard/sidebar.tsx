@@ -62,6 +62,9 @@ interface SidebarProps {
 
 export function Sidebar({ mobileOpen, setMobileOpen }: SidebarProps) {
   const [location] = useLocation();
+  const handleRefresh = () => {
+    window.dispatchEvent(new CustomEvent("dashboard:refresh"));
+  };
 
   const navGroups = [
     {
@@ -172,7 +175,10 @@ export function Sidebar({ mobileOpen, setMobileOpen }: SidebarProps) {
               <Clock className="w-3 h-3" />
               <span>UTC {new Date().toISOString().substring(11, 16)}</span>
             </div>
-            <button className="hover:text-foreground transition-colors font-medium">
+            <button
+              className="hover:text-foreground transition-colors font-medium"
+              onClick={handleRefresh}
+            >
               Refresh
             </button>
           </div>
