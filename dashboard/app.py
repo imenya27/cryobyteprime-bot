@@ -1008,11 +1008,18 @@ async def _control_state(request: Request) -> dict[str, Any]:
     if redis_client is None:
         return {"enabled": False, "status": "disabled"}
     try:
-        execution_mode = await redis_client.get("control:execution_mode")
-        execution_effective = await redis_client.get("control:execution_effective")
-        execution_enabled = await redis_client.get("control:execution_enabled")
-        kill_switch = await redis_client.get("control:kill_switch")
-        pause = await redis_client.get("control:pause")
+        def _decode(val: Any) -> str | None:
+            if val is None:
+                return None
+            if isinstance(val, (bytes, bytearray)):
+                return val.decode("utf-8", errors="ignore")
+            return str(val)
+
+        execution_mode = _decode(await redis_client.get("control:execution_mode"))
+        execution_effective = _decode(await redis_client.get("control:execution_effective"))
+        execution_enabled = _decode(await redis_client.get("control:execution_enabled"))
+        kill_switch = _decode(await redis_client.get("control:kill_switch"))
+        pause = _decode(await redis_client.get("control:pause"))
         return {
             "enabled": True,
             "status": "ok",
