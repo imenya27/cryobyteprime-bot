@@ -1,7 +1,11 @@
 [phases.setup]
 # Ensure Node is available so the dashboard React app can build on Railway.
-# Python stays on default Nixpacks handling for the backend.
-nixPkgs = ["nodejs_20"]
+# Pin Python for reliable wheels on Railway.
+nixPkgs = ["nodejs_20", "python312"]
+
+[phases.install]
+# Explicitly install Python deps using the pinned interpreter.
+cmds = ["python3.12 -m venv --copies /opt/venv && . /opt/venv/bin/activate && python3.12 -m pip install -r requirements.txt"]
 
 [phases.build]
 # Build the React dashboard only for the dashboard service.
