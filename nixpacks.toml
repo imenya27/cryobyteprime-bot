@@ -1,0 +1,9 @@
+[phases.setup]
+# Ensure Node is available so the dashboard React app can build on Railway.
+# Python stays on default Nixpacks handling for the backend.
+nixPkgs = ["nodejs_20"]
+
+[phases.build]
+# Build the React dashboard only for the dashboard service.
+# Set SERVICE_TYPE=dashboard in the Railway dashboard service env.
+cmds = ["if [ \"$SERVICE_TYPE\" = \"dashboard\" ]; then cd dashboard/react_app && npm install --no-audit --no-fund && npm run build; fi"]

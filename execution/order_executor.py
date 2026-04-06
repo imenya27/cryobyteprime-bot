@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from entry.signal import TradeSignal
 from risk.trade_manager import TradeAction
 from utils.logger import get_logger
@@ -31,9 +33,51 @@ class OrderExecutor:
             sl=signal.stop_loss,
         )
         contract_type = "CALL" if signal.direction.upper() == "BUY" else "PUT"
+        amount = signal.lot_size
+        min_stake = await client.get_minimum_stake(
+            symbol=signal.symbol,
+            contract_type=contract_type,
+        )
+        max_stake = await client.get_maximum_stake(
+            symbol=signal.symbol,
+            contract_type=contract_type,
+        )
+        if max_stake is None:
+            env_max = os.getenv("DERIV_MAX_STAKE")
+            try:
+                if env_max:
+                    max_stake = float(env_max)
+            except (TypeError, ValueError):
+                max_stake = None
+        requested_stake = amount
+        if min_stake is not None and amount < min_stake:
+            logger.warning(
+                "execution_min_stake_adjusted",
+                signal_id=signal.signal_id,
+                symbol=signal.symbol,
+                contract_type=contract_type,
+                requested_stake=amount,
+                minimum_stake=min_stake,
+            )
+            amount = min_stake
+        if max_stake is not None and amount > max_stake:
+            logger.warning(
+                "execution_max_stake_adjusted",
+                signal_id=signal.signal_id,
+                symbol=signal.symbol,
+                contract_type=contract_type,
+                requested_stake=amount,
+                maximum_stake=max_stake,
+            )
+            amount = max_stake
+
+        if amount != requested_stake:
+            signal.lot_size = amount
+            setattr(signal, "requested_lot_size", requested_stake)
+            setattr(signal, "executed_lot_size", amount)
         result = await client.buy(
             contract_type=contract_type,
-            amount=signal.lot_size,
+            amount=amount,
             duration=5,
             symbol=signal.symbol,
         )

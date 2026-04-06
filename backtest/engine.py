@@ -276,8 +276,13 @@ class BacktestEngine:
             },
         )
 
-    def _manage_open_trades(self, current_candle: Candle, ltf_candles: list[Candle]) -> None:
+    def _manage_open_trades(
+        self,
+        current_candle: Candle,
+        ltf_candles: list[Candle] | None = None,
+    ) -> None:
         survivors: list[tuple[TradeSignal, int]] = []
+        ltf_candles = ltf_candles or []
         for signal, opened_ts in self.open_trades:
             action = None
             stop_hit = self.trade_manager.has_stop_loss_hit(signal, current_candle)

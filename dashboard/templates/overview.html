@@ -21,9 +21,15 @@
         <button
             class="primary-btn"
             data-admin-action="fix_gaps"
-            data-confirm="Run history gap healing from Deriv now?"
+            data-confirm="Run gap healing from Deriv now?"
         >
             Heal history gaps
+        </button>
+        <button
+            class="toggle-btn"
+            data-admin-action="stake_limits"
+        >
+            Fetch stake limits
         </button>
         <button
             class="toggle-btn"
@@ -33,6 +39,15 @@
         >
             Kill switch: {{ 'ON' if kill_switch and kill_switch.enabled else 'OFF' }}
         </button>
+    </div>
+    <div class="stake-limits" data-stake-limits>
+        <div class="stake-limits-head">
+            <span class="eyebrow">Stake limits</span>
+            <span class="stake-limits-meta">Fetch to see Deriv min/max per contract.</span>
+        </div>
+        <div class="stake-limits-grid" data-stake-limits-grid>
+            <div class="stake-limit-item muted">No stake limits loaded.</div>
+        </div>
     </div>
 </section>
 {% endif %}
@@ -49,6 +64,11 @@
         <p class="lede">{{ data.summary.subline }}</p>
         <div class="hero-stat-row">
             <div class="hero-stat">
+                <span>Total amount</span>
+                <strong>{{ data.summary.total_amount|fmt_money if data.summary else '—' }}</strong>
+                <small class="stat-note">Initial capital + total PnL</small>
+            </div>
+            <div class="hero-stat">
                 <span>Balance</span>
                 <strong>{{ data.latest_snapshot.balance|fmt_money if data.latest_snapshot else '—' }}</strong>
             </div>
@@ -57,12 +77,8 @@
                 <strong>{{ data.latest_snapshot.open_trades_count|fmt_int if data.latest_snapshot else '0' }}</strong>
             </div>
             <div class="hero-stat">
-                <span>Pending sweeps</span>
-                <strong>{{ data.latest_snapshot.pending_sweeps_count|fmt_int if data.latest_snapshot else '0' }}</strong>
-            </div>
-            <div class="hero-stat">
-                <span>Net PnL (24h)</span>
-                <strong>{{ data.summary.net_pnl_24h|fmt_money if data.summary else '—' }}</strong>
+                <span>Total PnL</span>
+                <strong>{{ data.summary.total_pnl|fmt_money if data.summary else '—' }}</strong>
             </div>
         </div>
     </article>
@@ -106,20 +122,20 @@
 
 <section class="metric-grid">
     <article class="metric-card">
-        <span class="metric-label">Balance</span>
-        <strong>{{ data.latest_snapshot.balance|fmt_money if data.latest_snapshot else '—' }}</strong>
+        <span class="metric-label">Pending sweeps</span>
+        <strong>{{ data.latest_snapshot.pending_sweeps_count|fmt_int if data.latest_snapshot else '0' }}</strong>
     </article>
     <article class="metric-card">
         <span class="metric-label">Open trades</span>
         <strong>{{ data.latest_snapshot.open_trades_count|fmt_int if data.latest_snapshot else '0' }}</strong>
     </article>
     <article class="metric-card">
-        <span class="metric-label">Win rate (24h)</span>
-        <strong>{{ data.summary.win_rate_24h|fmt_pct if data.summary else '—' }}</strong>
+        <span class="metric-label">Win rate</span>
+        <strong>{{ data.summary.win_rate|fmt_pct if data.summary else '—' }}</strong>
     </article>
     <article class="metric-card">
-        <span class="metric-label">Net PnL (24h)</span>
-        <strong>{{ data.summary.net_pnl_24h|fmt_money if data.summary else '—' }}</strong>
+        <span class="metric-label">Total PnL</span>
+        <strong>{{ data.summary.total_pnl|fmt_money if data.summary else '—' }}</strong>
     </article>
     <article class="metric-card">
         <span class="metric-label">Signal events</span>
@@ -132,24 +148,37 @@
 </section>
 
 <section class="panel-grid panel-grid-2">
-    <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">24h signal events</span></div>
-        <canvas id="overview-signals"></canvas>
-    </article>
-    <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Warehouse rows by frame</span></div>
-        <canvas id="overview-warehouse"></canvas>
-    </article>
-</section>
-
-<section class="panel-grid panel-grid-3">
-    <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Handoff state mix</span></div>
-        <canvas id="overview-handoff"></canvas>
-    </article>
-    <article class="panel-card chart-card">
-        <div class="card-head"><span class="eyebrow">Model signal mix</span></div>
-        <canvas id="overview-models"></canvas>
+    <article class="panel-card chart-card chart-switcher-card">
+        <div class="card-head">
+            <span class="eyebrow">Insight focus</span>
+            <div class="chart-switcher">
+                <label for="overview-chart-switch">View</label>
+                <select id="overview-chart-switch" data-chart-switcher="overview-insights">
+                    <option value="signals">Signal events</option>
+                    <option value="warehouse">Warehouse rows</option>
+                    <option value="handoff">Handoff mix</option>
+                    <option value="models">Model mix</option>
+                </select>
+            </div>
+        </div>
+        <div class="chart-switcher-panels" data-chart-group="overview-insights">
+            <div class="chart-panel" data-chart-key="signals">
+                <div class="chart-title">24h signal events</div>
+                <canvas id="overview-signals"></canvas>
+            </div>
+            <div class="chart-panel" data-chart-key="warehouse">
+                <div class="chart-title">Warehouse rows by frame</div>
+                <canvas id="overview-warehouse"></canvas>
+            </div>
+            <div class="chart-panel" data-chart-key="handoff">
+                <div class="chart-title">Handoff state mix</div>
+                <canvas id="overview-handoff"></canvas>
+            </div>
+            <div class="chart-panel" data-chart-key="models">
+                <div class="chart-title">Model signal mix</div>
+                <canvas id="overview-models"></canvas>
+            </div>
+        </div>
     </article>
     <article class="panel-card">
         <div class="card-head"><span class="eyebrow">Active models</span></div>
@@ -229,3 +258,7 @@
 <script type="application/json" data-chart-for="overview-handoff">{{ data.charts.handoff|tojson }}</script>
 <script type="application/json" data-chart-for="overview-models">{{ data.charts.models|tojson }}</script>
 {% endblock %}
+
+
+
+

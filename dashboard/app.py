@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from redis.asyncio import Redis
@@ -22,6 +22,7 @@ from starlette.status import HTTP_202_ACCEPTED, HTTP_400_BAD_REQUEST, HTTP_401_U
 from dashboard.config import DashboardSettings, get_settings
 from dashboard.db import create_pool
 from dashboard.queries import DashboardQueryService
+from execution.deriv_client import DerivClient as ExecutionDerivClient
 from services.candle_backfill_service import (
     backfill_deriv_delta,
     find_blocking_history_gaps,
@@ -43,6 +44,8 @@ from src.persistence.postgres_store import PostgresStore
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
+REACT_DIST_DIR = BASE_DIR / "react_app" / "dist" / "public"
+REACT_ASSETS_DIR = REACT_DIST_DIR / "assets"
 INLINE_DASHBOARD_CSS = (
     (STATIC_DIR / "dashboard.css").read_text(encoding="utf-8")
     if (STATIC_DIR / "dashboard.css").exists()
@@ -111,6 +114,8 @@ SESSION_KEY = "dashboard_admin"
 CSRF_SESSION_KEY = "dashboard_csrf_token"
 PUBLIC_PATH_PREFIXES = (
     "/static",
+    "/assets",
+    "/favicon",
     "/health",
     "/login",
     "/logout",
@@ -119,35 +124,56 @@ PUBLIC_PATH_PREFIXES = (
 
 
 PAGE_META = {
-    "overview": {
-        "title": "Overview",
-        "summary": "Mission-control snapshot of deployment posture, signal cadence, warehouse readiness, and immediate operator confidence.",
-    },
-    "startup": {
-        "title": "Startup",
-        "summary": "Tracks replay-to-live handoff, candle gate posture, replay readiness, and gap tolerance before the strategy goes active.",
-    },
-    "warehouse": {
-        "title": "Warehouse",
-        "summary": "Monitors storage depth, freshness, and tolerated versus unresolved data gaps across all supported timeframes.",
-    },
-    "signals": {
-        "title": "Signals",
-        "summary": "Surfaces detector and signal-state behavior so we can see what the strategy knows, not just what it traded.",
-    },
-    "trades": {
-        "title": "Trades",
-        "summary": "Summarizes replay and live trade posture with model mix, lifecycle flow, win rate, and cash performance.",
-    },
-    "activity": {
-        "title": "Activity",
-        "summary": "Shows the last 48 hours of signals and trade events, plus daily summaries so recent behavior is readable at a glance.",
-    },
-    "infra": {
-        "title": "Infra",
-        "summary": "Checks event persistence, Redis and PostgreSQL health, offsets, snapshots, and integrity guardrails.",
+    "overview": {"title": "Overview", "summary": ""},
+    "startup": {"title": "Startup", "summary": ""},
+    "warehouse": {"title": "Warehouse", "summary": ""},
+    "signals": {"title": "Signals", "summary": ""},
+    "trades": {"title": "Trades", "summary": ""},
+    "activity": {"title": "Activity", "summary": ""},
+    "infra": {"title": "Infra", "summary": ""},
+    "about": {
+        "title": "About",
+        "summary": "Reference guide for the control room pages, metrics, and chart meanings.",
     },
 }
+
+ABOUT_SECTIONS = [
+    {
+        "title": "Overview",
+        "summary": "Mission-control snapshot of deployment posture, signal cadence, warehouse readiness, and immediate operator confidence.",
+        "href": "/overview",
+    },
+    {
+        "title": "Startup & Gaps",
+        "summary": "Tracks replay-to-live handoff, candle gate posture, replay readiness, and gap tolerance before the strategy goes active.",
+        "href": "/startup",
+    },
+    {
+        "title": "Warehouse",
+        "summary": "Monitors storage depth, freshness, and tolerated versus unresolved data gaps across all supported timeframes.",
+        "href": "/warehouse",
+    },
+    {
+        "title": "Signals",
+        "summary": "Surfaces detector and signal-state behavior so we can see what the strategy knows, not just what it traded.",
+        "href": "/signals",
+    },
+    {
+        "title": "Trades",
+        "summary": "Summarizes replay and live trade posture with model mix, lifecycle flow, win rate, and cash performance.",
+        "href": "/trades",
+    },
+    {
+        "title": "Activity",
+        "summary": "Shows the last 48 hours of signals and trade events, plus daily summaries so recent behavior is readable at a glance.",
+        "href": "/activity",
+    },
+    {
+        "title": "Infrastructure",
+        "summary": "Checks event persistence, Redis and PostgreSQL health, offsets, snapshots, and integrity guardrails.",
+        "href": "/infra",
+    },
+]
 
 
 @asynccontextmanager
@@ -207,6 +233,7 @@ app.add_middleware(
     max_age=max(get_settings().session_ttl_seconds, get_settings().remember_ttl_seconds),
 )
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+app.mount("/assets", StaticFiles(directory=str(REACT_ASSETS_DIR), check_dir=False), name="react-assets")
 
 
 def _auth_is_available(settings: DashboardSettings) -> bool:
@@ -226,6 +253,10 @@ def _safe_next_path(value: str | None) -> str:
     if not value.startswith("/") or value.startswith("//"):
         return "/overview"
     return value
+
+
+def _default_landing(settings: DashboardSettings) -> str:
+    return "/" if _react_ui_enabled(settings) else "/overview"
 
 
 def _build_session_user(settings: DashboardSettings, username: str, remember: bool) -> dict[str, Any]:
@@ -293,6 +324,29 @@ def _require_admin(request: Request) -> dict[str, Any] | None:
         return None
     role = str(current_user.get("role", "")).lower()
     return current_user if role == "admin" else None
+
+
+def _react_ui_enabled(settings: DashboardSettings) -> bool:
+    return settings.use_react_ui and REACT_DIST_DIR.exists()
+
+
+def _react_index_response() -> HTMLResponse | None:
+    index_path = REACT_DIST_DIR / "index.html"
+    if not index_path.exists():
+        return None
+    return HTMLResponse(index_path.read_text(encoding="utf-8"))
+
+
+def _react_file_response(path: str) -> Response | None:
+    if not path:
+        return None
+    target = (REACT_DIST_DIR / path).resolve()
+    try:
+        if target.is_file() and target.is_relative_to(REACT_DIST_DIR):
+            return FileResponse(target)
+    except ValueError:
+        return None
+    return None
 
 
 async def _kill_switch_state(request: Request) -> dict[str, Any]:
@@ -453,6 +507,16 @@ def _normalize_overview_payload(data: dict[str, Any]) -> dict[str, Any]:
         "unresolved_gaps": int(summary.get("unresolved_gaps") or 0),
     }
     is_live = str(runtime.get("mode") or "").lower() != "historical_replay"
+    balance = runtime.get("balance")
+    initial_balance = runtime.get("initial_balance")
+    total_pnl = position_summary.get("total_pnl")
+    total_amount = None
+    capital_base = initial_balance if initial_balance is not None else balance
+    if capital_base is not None:
+        try:
+            total_amount = float(capital_base) + float(total_pnl or 0)
+        except (TypeError, ValueError):
+            total_amount = capital_base
 
     latest_signal_direction = _extract_signal_direction(latest_signal) if latest_signal else "N/A"
     latest_signal_strength = _extract_signal_strength(latest_signal) if latest_signal else None
@@ -462,8 +526,9 @@ def _normalize_overview_payload(data: dict[str, Any]) -> dict[str, Any]:
             "is_live": is_live,
             "headline": "Live monitoring active." if is_live else "Replay posture visible.",
             "subline": "Runtime, signal, and warehouse posture are available from the current persistence snapshot.",
-            "net_pnl_24h": position_summary.get("total_pnl"),
-            "win_rate_24h": position_summary.get("win_rate"),
+            "total_pnl": total_pnl,
+            "total_amount": total_amount,
+            "win_rate": position_summary.get("win_rate"),
         },
         "latest_snapshot": runtime or None,
         "signals": {
@@ -857,9 +922,12 @@ def _normalize_trades_payload(data: dict[str, Any]) -> dict[str, Any]:
             "direction": direction,
             "entry_price": row.get("entry_price"),
             "stake_amount": _coalesce(row, "stake_amount", default=metadata.get("stake_amount")),
+            "requested_lot_size": metadata.get("requested_lot_size"),
+            "executed_lot_size": metadata.get("executed_lot_size"),
             "unrealised_pnl": row.get("pnl_cash"),
             "pnl_cash": row.get("pnl_cash"),
             "result": "win" if (row.get("pnl_cash") or 0) > 0 else "loss" if (row.get("pnl_cash") or 0) < 0 else "flat",
+            "contract_id": row.get("contract_id"),
         }
         if row.get("status") == "ACTIVE":
             open_positions.append(normalized)
@@ -916,12 +984,13 @@ def _normalize_activity_payload(data: dict[str, Any]) -> dict[str, Any]:
 def _base_context(request: Request, page: str) -> dict[str, Any]:
     settings: DashboardSettings = request.app.state.settings
     page_meta = PAGE_META.get(page, {"title": page.capitalize(), "summary": ""})
+    page_summary = page_meta["summary"] if page == "about" else ""
     return {
         "request": request,
         "title": settings.title,
         "page": page,
         "page_title": page_meta["title"],
-        "page_summary": page_meta["summary"],
+        "page_summary": page_summary,
         "refresh_seconds": settings.refresh_seconds,
         "strategy_code": settings.strategy_code,
         "symbol": settings.symbol,
@@ -930,7 +999,31 @@ def _base_context(request: Request, page: str) -> dict[str, Any]:
         "utc_now": datetime.now(timezone.utc),
         "inline_dashboard_css": INLINE_DASHBOARD_CSS,
         "csrf_token": _ensure_csrf_token(request),
+        "about_sections": ABOUT_SECTIONS if page == "about" else [],
     }
+
+
+async def _control_state(request: Request) -> dict[str, Any]:
+    redis_client: Redis | None = request.app.state.redis
+    if redis_client is None:
+        return {"enabled": False, "status": "disabled"}
+    try:
+        execution_mode = await redis_client.get("control:execution_mode")
+        execution_effective = await redis_client.get("control:execution_effective")
+        execution_enabled = await redis_client.get("control:execution_enabled")
+        kill_switch = await redis_client.get("control:kill_switch")
+        pause = await redis_client.get("control:pause")
+        return {
+            "enabled": True,
+            "status": "ok",
+            "execution_mode": execution_mode or "detect_only",
+            "execution_effective": execution_effective or execution_mode or "detect_only",
+            "execution_enabled": execution_enabled == "1",
+            "kill_switch": kill_switch == "1",
+            "pause": pause == "1",
+        }
+    except Exception as exc:
+        return {"enabled": True, "status": "error", "error": str(exc)}
 
 
 async def _redis_health(request: Request) -> dict[str, Any]:
@@ -945,7 +1038,12 @@ async def _redis_health(request: Request) -> dict[str, Any]:
 
 
 @app.get("/", include_in_schema=False)
-async def root() -> RedirectResponse:
+async def root(request: Request) -> Response:
+    settings: DashboardSettings = request.app.state.settings
+    if _react_ui_enabled(settings):
+        index = _react_index_response()
+        if index is not None:
+            return index
     return RedirectResponse(url="/overview", status_code=307)
 
 
@@ -961,11 +1059,14 @@ async def health(request: Request) -> JSONResponse:
 async def login(request: Request) -> Response:
     settings: DashboardSettings = request.app.state.settings
     if _current_user(request) is not None:
-        return RedirectResponse(url=_safe_next_path(request.query_params.get("next")), status_code=303)
+        return RedirectResponse(
+            url=_safe_next_path(request.query_params.get("next") or _default_landing(settings)),
+            status_code=303,
+        )
     context = _login_context(
         request,
         session_expired=request.query_params.get("session_expired") == "1",
-        next_path=request.query_params.get("next"),
+        next_path=request.query_params.get("next") or _default_landing(settings),
     )
     if not _auth_is_available(settings):
         context["error"] = {
@@ -982,7 +1083,11 @@ async def login_post(request: Request) -> Response:
     username = raw_form.get("username", [""])[0].strip()
     password = raw_form.get("password", [""])[0]
     remember = "remember" in raw_form
-    next_path = _safe_next_path(raw_form.get("next", [""])[0] or request.query_params.get("next", ""))
+    next_path = _safe_next_path(
+        raw_form.get("next", [""])[0]
+        or request.query_params.get("next", "")
+        or _default_landing(settings)
+    )
 
     if _credentials_match(settings, username, password):
         request.session.clear()
@@ -1029,7 +1134,8 @@ async def forgot_password() -> RedirectResponse:
 @app.get("/logout", include_in_schema=False, name="logout")
 async def logout(request: Request) -> RedirectResponse:
     request.session.clear()
-    target = "/login" if request.app.state.settings.require_auth else "/overview"
+    settings: DashboardSettings = request.app.state.settings
+    target = "/login" if settings.require_auth else _default_landing(settings)
     return RedirectResponse(url=target, status_code=303)
 
 
@@ -1047,9 +1153,15 @@ async def unauthorized_page(request: Request) -> HTMLResponse:
 
 @app.get("/overview", response_class=HTMLResponse, name="overview")
 async def overview_page(request: Request) -> HTMLResponse:
+    settings: DashboardSettings = request.app.state.settings
+    if _react_ui_enabled(settings):
+        index = _react_index_response()
+        if index is not None:
+            return index
     queries: DashboardQueryService = request.app.state.queries
     data = _normalize_overview_payload(await queries.fetch_overview())
     context = _base_context(request, "overview")
+    context["control_state"] = await _control_state(request)
     context["kill_switch"] = await _kill_switch_state(request)
     context["data"] = data
     return templates.TemplateResponse("overview.html", context)
@@ -1057,57 +1169,105 @@ async def overview_page(request: Request) -> HTMLResponse:
 
 @app.get("/startup", response_class=HTMLResponse, name="startup")
 async def startup_page(request: Request) -> HTMLResponse:
+    settings: DashboardSettings = request.app.state.settings
+    if _react_ui_enabled(settings):
+        index = _react_index_response()
+        if index is not None:
+            return index
     queries: DashboardQueryService = request.app.state.queries
     data = _normalize_startup_payload(await queries.fetch_startup())
     context = _base_context(request, "startup")
+    context["control_state"] = await _control_state(request)
     context["data"] = data
     return templates.TemplateResponse("startup.html", context)
 
 
 @app.get("/warehouse", response_class=HTMLResponse, name="warehouse")
 async def warehouse_page(request: Request) -> HTMLResponse:
+    settings: DashboardSettings = request.app.state.settings
+    if _react_ui_enabled(settings):
+        index = _react_index_response()
+        if index is not None:
+            return index
     queries: DashboardQueryService = request.app.state.queries
     data = _normalize_warehouse_payload(await queries.fetch_warehouse())
     context = _base_context(request, "warehouse")
+    context["control_state"] = await _control_state(request)
     context["data"] = data
     return templates.TemplateResponse("warehouse.html", context)
 
 
 @app.get("/signals", response_class=HTMLResponse, name="signals")
 async def signals_page(request: Request) -> HTMLResponse:
+    settings: DashboardSettings = request.app.state.settings
+    if _react_ui_enabled(settings):
+        index = _react_index_response()
+        if index is not None:
+            return index
     queries: DashboardQueryService = request.app.state.queries
     data = _normalize_signals_payload(await queries.fetch_signals())
     context = _base_context(request, "signals")
+    context["control_state"] = await _control_state(request)
     context["data"] = data
     return templates.TemplateResponse("signals.html", context)
 
 
 @app.get("/trades", response_class=HTMLResponse, name="trades")
 async def trades_page(request: Request) -> HTMLResponse:
+    settings: DashboardSettings = request.app.state.settings
+    if _react_ui_enabled(settings):
+        index = _react_index_response()
+        if index is not None:
+            return index
     queries: DashboardQueryService = request.app.state.queries
     data = _normalize_trades_payload(await queries.fetch_trades())
     context = _base_context(request, "trades")
+    context["control_state"] = await _control_state(request)
     context["data"] = data
     return templates.TemplateResponse("trades.html", context)
 
 
 @app.get("/activity", response_class=HTMLResponse, name="activity")
 async def activity_page(request: Request) -> HTMLResponse:
+    settings: DashboardSettings = request.app.state.settings
+    if _react_ui_enabled(settings):
+        index = _react_index_response()
+        if index is not None:
+            return index
     queries: DashboardQueryService = request.app.state.queries
     data = _normalize_activity_payload(await queries.fetch_activity())
     context = _base_context(request, "activity")
+    context["control_state"] = await _control_state(request)
     context["data"] = data
     return templates.TemplateResponse("activity.html", context)
 
 
 @app.get("/infra", response_class=HTMLResponse, name="infra")
 async def infra_page(request: Request) -> HTMLResponse:
+    settings: DashboardSettings = request.app.state.settings
+    if _react_ui_enabled(settings):
+        index = _react_index_response()
+        if index is not None:
+            return index
     queries: DashboardQueryService = request.app.state.queries
     persistence = await queries.fetch_persistence()
     integrity = await queries.fetch_integrity()
     context = _base_context(request, "infra")
+    context["control_state"] = await _control_state(request)
     context["data"] = {"persistence": persistence, "integrity": integrity, "redis": await _redis_health(request)}
     return templates.TemplateResponse("infra.html", context)
+
+
+@app.get("/about", response_class=HTMLResponse, name="about")
+async def about_page(request: Request) -> HTMLResponse:
+    settings: DashboardSettings = request.app.state.settings
+    if _react_ui_enabled(settings):
+        index = _react_index_response()
+        if index is not None:
+            return index
+    context = _base_context(request, "about")
+    context["control_state"] = await _control_state(request)
+    return templates.TemplateResponse("about.html", context)
 
 
 def _admin_action_response(message: str, *, action_id: int | None = None, status_code: int = HTTP_202_ACCEPTED) -> JSONResponse:
@@ -1368,6 +1528,131 @@ async def admin_kill_switch(request: Request) -> JSONResponse:
     return JSONResponse({"status": "success", "enabled": enabled})
 
 
+@app.post("/api/admin/pause")
+async def admin_pause(request: Request) -> JSONResponse:
+    payload = await request.json()
+    admin = _require_admin(request)
+    if not admin:
+        return JSONResponse({"detail": "Admin authentication required"}, status_code=HTTP_401_UNAUTHORIZED)
+    if not _validate_csrf(request, payload):
+        return JSONResponse({"detail": "Invalid CSRF token"}, status_code=HTTP_403_FORBIDDEN)
+
+    redis_client: Redis | None = request.app.state.redis
+    if redis_client is None:
+        return JSONResponse({"detail": "Redis is not configured"}, status_code=HTTP_503_SERVICE_UNAVAILABLE)
+
+    enabled = bool(payload.get("enabled"))
+    await redis_client.set("control:pause", "1" if enabled else "0")
+
+    queries: DashboardQueryService = request.app.state.queries
+    action_id = await queries.record_admin_action_start(
+        action="pause",
+        requested_by=str(admin.get("username") or admin.get("email") or "admin"),
+        meta={"enabled": enabled},
+    )
+    await queries.record_admin_action_finish(
+        action_id=action_id,
+        status="success",
+        result={"enabled": enabled},
+    )
+    return JSONResponse({"status": "success", "enabled": enabled})
+
+
+@app.post("/api/admin/execution_mode")
+async def admin_execution_mode(request: Request) -> JSONResponse:
+    payload = await request.json()
+    admin = _require_admin(request)
+    if not admin:
+        return JSONResponse({"detail": "Admin authentication required"}, status_code=HTTP_401_UNAUTHORIZED)
+    if not _validate_csrf(request, payload):
+        return JSONResponse({"detail": "Invalid CSRF token"}, status_code=HTTP_403_FORBIDDEN)
+
+    redis_client: Redis | None = request.app.state.redis
+    if redis_client is None:
+        return JSONResponse({"detail": "Redis is not configured"}, status_code=HTTP_503_SERVICE_UNAVAILABLE)
+
+    mode = str(payload.get("mode") or "detect_only").strip().lower()
+    await redis_client.set("control:execution_mode", mode)
+
+    queries: DashboardQueryService = request.app.state.queries
+    action_id = await queries.record_admin_action_start(
+        action="execution_mode",
+        requested_by=str(admin.get("username") or admin.get("email") or "admin"),
+        meta={"mode": mode},
+    )
+    await queries.record_admin_action_finish(
+        action_id=action_id,
+        status="success",
+        result={"mode": mode},
+    )
+    return JSONResponse({"status": "success", "mode": mode})
+
+
+@app.post("/api/admin/contract_proposals")
+async def admin_contract_proposals(request: Request) -> JSONResponse:
+    payload = await request.json()
+    admin = _require_admin(request)
+    if not admin:
+        return JSONResponse({"detail": "Admin authentication required"}, status_code=HTTP_401_UNAUTHORIZED)
+    if not _validate_csrf(request, payload):
+        return JSONResponse({"detail": "Invalid CSRF token"}, status_code=HTTP_403_FORBIDDEN)
+
+    contract_ids = payload.get("contract_ids") or []
+    if not isinstance(contract_ids, list):
+        return JSONResponse({"detail": "contract_ids must be a list"}, status_code=HTTP_400_BAD_REQUEST)
+
+    client = ExecutionDerivClient()
+    await client.connect()
+    try:
+        results: dict[str, Any] = {}
+        for contract_id in contract_ids:
+            cid = str(contract_id)
+            response = await client.send({"proposal_open_contract": 1, "contract_id": cid})
+            if "error" in response:
+                results[cid] = {"error": response["error"]}
+            else:
+                results[cid] = response.get("proposal_open_contract") or {}
+        return JSONResponse({"status": "success", "contracts": results})
+    finally:
+        await client.disconnect()
+
+
+@app.post("/api/admin/stake_limits")
+async def admin_stake_limits(request: Request) -> JSONResponse:
+    payload = await request.json()
+    admin = _require_admin(request)
+    if not admin:
+        return JSONResponse({"detail": "Admin authentication required"}, status_code=HTTP_401_UNAUTHORIZED)
+    if not _validate_csrf(request, payload):
+        return JSONResponse({"detail": "Invalid CSRF token"}, status_code=HTTP_403_FORBIDDEN)
+
+    settings: DashboardSettings = request.app.state.settings
+    symbol = str(payload.get("symbol") or settings.symbol).strip().upper()
+    contract_types = payload.get("contract_types") or ["CALL", "PUT", "MULTUP", "MULTDOWN"]
+    if not isinstance(contract_types, list):
+        return JSONResponse({"detail": "contract_types must be a list"}, status_code=HTTP_400_BAD_REQUEST)
+
+    client = ExecutionDerivClient()
+    await client.connect()
+    try:
+        limits: dict[str, dict[str, Any]] = {}
+        for contract_type in contract_types:
+            ct = str(contract_type).strip().upper()
+            limits[ct] = {
+                "min": await client.get_minimum_stake(symbol=symbol, contract_type=ct),
+                "max": await client.get_maximum_stake(symbol=symbol, contract_type=ct),
+            }
+        return JSONResponse(
+            {
+                "status": "success",
+                "symbol": symbol,
+                "limits": limits,
+            }
+        )
+    finally:
+        await client.disconnect()
+
+
 @app.post("/api/admin/audit_integrity")
 async def admin_audit_integrity(request: Request) -> JSONResponse:
     payload = await request.json()
@@ -1418,6 +1703,21 @@ async def admin_refresh_candles(request: Request) -> JSONResponse:
             await pg.close()
 
     return await _run_admin_action(request, action="refresh_candles", payload=payload, runner=runner)
+
+
+@app.get("/api/session")
+async def session_api(request: Request) -> JSONResponse:
+    settings: DashboardSettings = request.app.state.settings
+    return JSONResponse(
+        {
+            "csrf_token": _ensure_csrf_token(request),
+            "user": _current_user(request),
+            "env": settings.env,
+            "symbol": settings.symbol,
+            "strategy_code": settings.strategy_code,
+            "control_state": await _control_state(request),
+        }
+    )
 
 
 @app.get("/api/overview")
@@ -1485,3 +1785,39 @@ async def integrity_api(request: Request) -> JSONResponse:
     data = await queries.fetch_integrity()
     data["redis"] = await _redis_health(request)
     return JSONResponse(data)
+
+
+@app.get("/ui")
+@app.get("/ui/{full_path:path}")
+async def react_ui(request: Request, full_path: str = "") -> Response:
+    settings: DashboardSettings = request.app.state.settings
+    if not _react_ui_enabled(settings):
+        return RedirectResponse(url=_default_landing(settings), status_code=307)
+
+    file_response = _react_file_response(full_path)
+    if file_response is not None:
+        return file_response
+
+    index = _react_index_response()
+    if index is not None:
+        return index
+    return RedirectResponse(url=_default_landing(settings), status_code=307)
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def react_fallback(request: Request, full_path: str) -> Response:
+    settings: DashboardSettings = request.app.state.settings
+    if not _react_ui_enabled(settings):
+        return RedirectResponse(url="/overview", status_code=307)
+
+    if full_path.startswith(("api", "static", "assets")):
+        return RedirectResponse(url="/overview", status_code=307)
+
+    file_response = _react_file_response(full_path)
+    if file_response is not None:
+        return file_response
+
+    index = _react_index_response()
+    if index is not None:
+        return index
+    return RedirectResponse(url="/overview", status_code=307)

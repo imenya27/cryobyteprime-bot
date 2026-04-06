@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block content %}
+
+<section class="hero-grid about-hero-grid">
+    <article class="hero-card large">
+        <div class="card-head"><span class="eyebrow">About this dashboard</span></div>
+        <h2>Control room reference</h2>
+        <p class="lede">This page centralizes the explanations that were previously repeated across pages, plus a quick glossary for the most common metrics.</p>
+        <div class="mission-strip">
+            <div class="mission-chip">
+                <span>Total amount</span>
+                <strong>Balance + total PnL</strong>
+            </div>
+            <div class="mission-chip">
+                <span>Total PnL</span>
+                <strong>Cash outcome across all positions</strong>
+            </div>
+            <div class="mission-chip">
+                <span>Win rate</span>
+                <strong>Settled positions only</strong>
+            </div>
+        </div>
+    </article>
+    <article class="hero-card secondary">
+        <div class="card-head"><span class="eyebrow">How to read charts</span></div>
+        <h3>Pick a metric, then drill in.</h3>
+        <p>Chart drop-downs let you focus on a single signal without scrolling through multiple panels. The selected metric is the one driving the visual.</p>
+    </article>
+</section>
+
+<section class="panel-grid panel-grid-2">
+    {% for section in about_sections %}
+    <article class="panel-card">
+        <div class="card-head">
+            <span class="eyebrow">{{ section.title }}</span>
+            <a class="ghost-link" href="{{ section.href }}">Open</a>
+        </div>
+        <p class="about-copy">{{ section.summary }}</p>
+    </article>
+    {% endfor %}
+</section>
+
+{% endblock %}

@@ -387,6 +387,7 @@ def resolve_execution_policy(
     account_type: str,
     requested_mode: str | None,
     auto_execute_on_demo: bool,
+    allow_live_execution: bool = False,
 ) -> tuple[str, bool, str]:
     """
     Resolve final execution mode.
@@ -397,14 +398,31 @@ def resolve_execution_policy(
     """
     account = (account_type or "").strip().lower()
     requested = (requested_mode or "detect_only").strip().lower()
+    mode_aliases = {
+        "demo": "demo_execution",
+        "demo_execution": "demo_execution",
+        "execute_demo": "demo_execution",
+        "live": "live_execution",
+        "live_execution": "live_execution",
+        "execute_live": "demo_execution",
+        "detect_only": "detect_only",
+    }
+    requested = mode_aliases.get(requested, requested)
 
-    if requested not in {"detect_only", "execute_live"}:
+    if requested not in {"detect_only", "demo_execution", "live_execution"}:
         return "detect_only", False, f"invalid_mode_{requested}"
 
-    if requested == "execute_live":
+    if requested == "demo_execution":
         if account != "demo":
             return "detect_only", False, "blocked_non_demo_account"
         return "execute_live", True, "explicit_execute_live_demo"
+
+    if requested == "live_execution":
+        if account == "demo":
+            return "detect_only", False, "blocked_demo_account_live_request"
+        if not allow_live_execution:
+            return "detect_only", False, "live_execution_not_armed"
+        return "execute_live", True, "explicit_execute_live"
 
     if auto_execute_on_demo and account == "demo":
         return "execute_live", True, "auto_execute_on_demo"
@@ -442,6 +460,22 @@ class LiveExecutionGateway:
                 await self.client.disconnect()
             except Exception as exc:  # pragma: no cover - best-effort shutdown
                 self.log.warning("execution_client_disconnect_failed", error=str(exc))
+        self.client = None
+
+    async def set_enabled(self, enabled: bool, reason: str) -> None:
+        if enabled:
+            if self.enabled and self.client is not None:
+                self.reason = reason
+                return
+            self.enabled = True
+            self.reason = reason
+            await self.start()
+            return
+
+        if self.enabled:
+            self.enabled = False
+            self.reason = reason
+            await self.stop()
 
     def reset_runtime_state(self, reason: str) -> None:
         self.tracker = OrderTracker()
@@ -793,6 +827,20 @@ class LiveStrategyDetector:
         payload = self._signal_payload(signal, reason=reason)
         contract_id = None
 
+        pause_flag = await self.rc.get("control:pause")
+        if pause_flag == "1":
+            await self._emit_event(
+                "agent_execution_paused",
+                {
+                    "reason": "paused_by_operator",
+                    "mode": "detect_only",
+                    "signal_id": signal.signal_id,
+                    "model": signal.model,
+                    "direction": signal.direction,
+                },
+            )
+            return False
+
         if self.execution.enabled:
             contract_id = await self.execution.place_signal(signal)
             if not contract_id:
@@ -838,6 +886,8 @@ class LiveStrategyDetector:
                     "tp4": signal.tp4,
                     "risk_pct": signal.risk_pct,
                     "lot_size": signal.lot_size,
+                    "requested_lot_size": getattr(signal, "requested_lot_size", signal.lot_size),
+                    "executed_lot_size": getattr(signal, "executed_lot_size", signal.lot_size),
                     "rr_ratio": signal.rr_ratio,
                     "confluence_score": signal.confluence_score,
                     "confluence_breakdown": signal.confluence_breakdown,
@@ -1484,17 +1534,28 @@ async def main() -> None:
         )
     deriv_app_id = os.getenv("DERIV_APP_ID", "1089")
     deriv_api_token = os.getenv("DERIV_API_TOKEN", "")
-
-    effective_mode, execution_enabled, mode_reason = resolve_execution_policy(
-        account_type=str(config.get("account", {}).get("type", "")),
-        requested_mode=requested_mode,
-        auto_execute_on_demo=auto_execute_on_demo,
-    )
+    allow_live_execution = _as_bool(os.getenv("ALLOW_LIVE_EXECUTION"), default=False)
 
     redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
     rc = RedisClient(url=redis_url)
     await rc.connect()
     log.info("redis_connected", url=redis_url)
+
+    execution_mode_override = await rc.get("control:execution_mode")
+    if execution_mode_override:
+        requested_mode = str(execution_mode_override)
+
+    effective_mode, execution_enabled, mode_reason = resolve_execution_policy(
+        account_type=str(config.get("account", {}).get("type", "")),
+        requested_mode=requested_mode,
+        auto_execute_on_demo=auto_execute_on_demo,
+        allow_live_execution=allow_live_execution,
+    )
+
+    if not execution_mode_override:
+        await rc.set("control:execution_mode", effective_mode)
+    await rc.set("control:execution_effective", effective_mode)
+    await rc.set("control:execution_enabled", "1" if execution_enabled else "0")
 
     if await rc.check_kill_switch():
         raise SystemExit("[BLOCKED] Kill switch is active.")
@@ -2444,9 +2505,31 @@ async def main() -> None:
         on_authorized=_on_deriv_authorized,
     )
 
+    execution_mode_request = requested_mode
+
+    async def _refresh_execution_mode() -> None:
+        nonlocal effective_mode, mode_reason, execution_enabled, execution_mode_request
+        override = await rc.get("control:execution_mode")
+        if override:
+            execution_mode_request = str(override)
+        new_mode, new_enabled, new_reason = resolve_execution_policy(
+            account_type=str(config.get("account", {}).get("type", "")),
+            requested_mode=execution_mode_request,
+            auto_execute_on_demo=auto_execute_on_demo,
+            allow_live_execution=allow_live_execution,
+        )
+        if new_enabled != execution_gateway.enabled or new_reason != execution_gateway.reason:
+            await execution_gateway.set_enabled(new_enabled, new_reason)
+        execution_enabled = new_enabled
+        effective_mode = new_mode
+        mode_reason = new_reason
+        await rc.set("control:execution_effective", effective_mode)
+        await rc.set("control:execution_enabled", "1" if execution_enabled else "0")
+
     async def _status_loop():
         retention_tick = 0
         while True:
+            await _refresh_execution_mode()
             await asyncio.sleep(300)
             retention_tick += 1
             if pg_store is not None and persistence_mode != "off" and retention_tick % 12 == 0:

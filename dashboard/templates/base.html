@@ -83,6 +83,14 @@
                     </svg>
                     Infrastructure
                 </a>
+                <a class="nav-link {{ 'active' if 'about' in request.url.path else '' }}" href="{{ url_for('about') }}">
+                    <svg class="nav-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="8" cy="8" r="6.5"/>
+                        <path d="M8 6.2v4.2"/>
+                        <circle cx="8" cy="4.2" r=".7" fill="currentColor" stroke="none"/>
+                    </svg>
+                    About
+                </a>
             </div>
 
             <span class="nav-section-label" style="margin-top:20px">Coming soon</span>
@@ -159,17 +167,37 @@
     <!-- ── Main panel ──────────────────────────────────── -->
     <main class="main-panel">
         <section class="topbar">
-            <div>
-                <span class="eyebrow">{{ page_title }}</span>
-                <h1>{{ title }}</h1>
-                <p class="topbar-summary">{{ page_summary }}</p>
-                <div class="page-chips">
-                    <span class="page-chip">{{ strategy_code }}</span>
-                    <span class="page-chip">{{ symbol }}</span>
-                    <span class="page-chip">{{ utc_now|fmt_dt }}</span>
+            <div class="topbar-head">
+                <button class="icon-btn" id="sidebar-toggle" aria-label="Toggle menu">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                        <path d="M2 4h12M2 8h12M2 12h12"/>
+                    </svg>
+                </button>
+                <div>
+                    <span class="eyebrow">{{ page_title }}</span>
+                    <h1>{{ title }}</h1>
+                    {% if page_summary %}
+                    <p class="topbar-summary">{{ page_summary }}</p>
+                    {% endif %}
+                    <div class="page-chips">
+                        <span class="page-chip">{{ strategy_code }}</span>
+                        <span class="page-chip">{{ symbol }}</span>
+                        <span class="page-chip">{{ utc_now|fmt_dt }}</span>
+                    </div>
                 </div>
             </div>
             <div class="topbar-actions">
+                {% if current_user and control_state %}
+                <div class="mode-switch" data-execution-mode="{{ control_state.execution_mode }}" data-execution-effective="{{ control_state.execution_effective }}">
+                    <span class="mode-label">Execution</span>
+                    <button class="mode-pill" data-admin-action="execution_mode" data-mode="detect_only">Detect</button>
+                    <button class="mode-pill" data-admin-action="execution_mode" data-mode="demo_execution">Demo</button>
+                    <button class="mode-pill" data-admin-action="execution_mode" data-mode="live_execution">Live</button>
+                    <span class="mode-status">Effective: <strong>{{ control_state.execution_effective }}</strong></span>
+                </div>
+                <button class="toggle-btn" data-admin-action="pause" data-pause="{{ 'on' if control_state.pause else 'off' }}">Pause: {{ 'ON' if control_state.pause else 'OFF' }}</button>
+                <button class="toggle-btn" data-admin-action="kill_switch" data-kill-switch="{{ 'on' if control_state.kill_switch else 'off' }}">Kill switch: {{ 'ON' if control_state.kill_switch else 'OFF' }}</button>
+                {% endif %}
                 <!-- Environment badge -->
                 {% if env %}
                 <span class="env-badge {{ env }}">
@@ -239,6 +267,7 @@
 </div>
 
 <div class="toast-container" id="toast-container"></div>
+<div class="sidebar-overlay" id="sidebar-overlay"></div>
 
 <script src="{{ url_for('static', path='chart.umd.min.js') }}"></script>
 <script src="{{ url_for('static', path='dashboard.js') }}"></script>

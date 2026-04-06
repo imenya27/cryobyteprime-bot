@@ -60,6 +60,52 @@
     btn.textContent = `Kill switch: ${enabled ? 'ON' : 'OFF'}`;
   }
 
+  function updatePauseButton(btn, enabled) {
+    if (!btn) return;
+    btn.dataset.pause = enabled ? 'on' : 'off';
+    btn.textContent = `Pause: ${enabled ? 'ON' : 'OFF'}`;
+  }
+
+  function updateExecutionModeButtons(mode) {
+    document.querySelectorAll('.mode-switch').forEach((wrap) => {
+      wrap.dataset.executionMode = mode;
+      wrap.querySelectorAll('.mode-pill').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.mode === mode);
+      });
+      const strong = wrap.querySelector('.mode-status strong');
+      if (strong) {
+        strong.textContent = mode;
+      }
+    });
+  }
+
+  function renderStakeLimits(payload) {
+    const grid = document.querySelector('[data-stake-limits-grid]');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const limits = payload && payload.limits ? payload.limits : {};
+    const entries = Object.entries(limits);
+    if (!entries.length) {
+      const empty = document.createElement('div');
+      empty.className = 'stake-limit-item muted';
+      empty.textContent = 'No stake limits available.';
+      grid.appendChild(empty);
+      return;
+    }
+    entries.forEach(([contractType, values]) => {
+      const item = document.createElement('div');
+      item.className = 'stake-limit-item';
+      const min = values && values.min !== null && values.min !== undefined
+        ? Number(values.min).toFixed(2)
+        : '—';
+      const max = values && values.max !== null && values.max !== undefined
+        ? Number(values.max).toFixed(2)
+        : '—';
+      item.innerHTML = `<strong>${contractType}</strong><span>min ${min}</span><span>max ${max}</span>`;
+      grid.appendChild(item);
+    });
+  }
+
   function initAdminActions(scope) {
     const buttons = Array.from(scope.querySelectorAll('[data-admin-action]'));
     if (!buttons.length) return;
@@ -81,6 +127,21 @@
           const isOn = btn.dataset.killSwitch === 'on';
           payload = { enabled: !isOn };
         }
+        if (action === 'pause') {
+          const isPaused = btn.dataset.pause === 'on';
+          payload = { enabled: !isPaused };
+        }
+        if (action === 'execution_mode') {
+          const mode = btn.dataset.mode;
+          if (!mode) {
+            showToast('Select an execution mode.', 'error');
+            return;
+          }
+          payload = { mode };
+        }
+        if (action === 'stake_limits') {
+          payload = {};
+        }
         if (action === 'refresh_candles') {
           const selectId = btn.dataset.timeframeSelect;
           const selectEl = selectId ? document.getElementById(selectId) : null;
@@ -99,6 +160,12 @@
           const result = await postAdminAction(action, payload);
           if (action === 'kill_switch' && typeof result.enabled === 'boolean') {
             updateKillSwitchButton(btn, result.enabled);
+          } else if (action === 'pause' && typeof result.enabled === 'boolean') {
+            updatePauseButton(btn, result.enabled);
+          } else if (action === 'execution_mode' && result.mode) {
+            updateExecutionModeButtons(result.mode);
+          } else if (action === 'stake_limits') {
+            renderStakeLimits(result);
           } else {
             btn.textContent = originalText;
           }
@@ -346,6 +413,146 @@
     });
   }
 
+  function initChartSwitchers(scope) {
+    const switchers = Array.from(scope.querySelectorAll('[data-chart-switcher]'));
+    if (!switchers.length) return;
+
+    switchers.forEach((select) => {
+      if (select.dataset.switcherBound === '1') return;
+      select.dataset.switcherBound = '1';
+
+      const group = select.dataset.chartSwitcher;
+      if (!group) return;
+
+      const panels = Array.from(
+        scope.querySelectorAll(`[data-chart-group="${group}"] [data-chart-key]`)
+      );
+      if (!panels.length) return;
+
+      const activate = (key) => {
+        panels.forEach((panel) => {
+          const isActive = panel.dataset.chartKey === key;
+          panel.classList.toggle('is-active', isActive);
+          if (isActive) {
+            panel.querySelectorAll('canvas').forEach((canvas) => {
+              const chart = chartRegistry.get(canvas.id) || (window.Chart && Chart.getChart(canvas));
+              if (chart) {
+                chart.resize();
+                chart.update();
+              }
+            });
+          }
+        });
+      };
+
+      const defaultKey = select.value || panels[0].dataset.chartKey;
+      select.value = defaultKey;
+      activate(defaultKey);
+
+      select.addEventListener('change', () => activate(select.value));
+    });
+  }
+
+  function initSidebarToggle() {
+    const toggle = document.getElementById('sidebar-toggle');
+    const overlay = document.getElementById('sidebar-overlay');
+    if (!toggle) return;
+
+    const STORAGE_SIDEBAR = 'r75-sidebar-collapsed';
+    const applyState = (collapsed, forceOpen) => {
+      document.body.classList.toggle('sidebar-collapsed', collapsed);
+      document.body.classList.toggle('sidebar-open', !!forceOpen);
+      localStorage.setItem(STORAGE_SIDEBAR, collapsed ? 'on' : 'off');
+    };
+
+    const stored = localStorage.getItem(STORAGE_SIDEBAR);
+    if (stored === 'on' || (stored !== 'off' && window.innerWidth < 1100)) {
+      applyState(true, false);
+    }
+
+    toggle.addEventListener('click', (e) => {
+      e.preventDefault();
+      const collapsed = document.body.classList.contains('sidebar-collapsed');
+      if (collapsed) {
+        applyState(false, true);
+      } else {
+        applyState(true, false);
+      }
+    });
+
+    if (overlay) {
+      overlay.addEventListener('click', () => {
+        applyState(true, false);
+      });
+    }
+
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 1100) {
+        document.body.classList.remove('sidebar-open');
+      }
+    });
+  }
+
+  function formatCurrency(value) {
+    if (value === null || value === undefined) return '—';
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return '—';
+    return numeric.toFixed(2);
+  }
+
+  async function refreshContractProposals(scope) {
+    const rows = Array.from(scope.querySelectorAll('[data-contract-id]'));
+    const contractIds = rows.map((row) => row.dataset.contractId).filter(Boolean);
+    if (!contractIds.length) {
+      showToast('No open contracts to sync.', 'info');
+      return;
+    }
+    const result = await postAdminAction('contract_proposals', { contract_ids: contractIds });
+    const contracts = result.contracts || {};
+    rows.forEach((row) => {
+      const contractId = row.dataset.contractId;
+      const target = row.querySelector('[data-contract-status]');
+      if (!target) return;
+      const payload = contracts[contractId];
+      if (!payload) {
+        target.textContent = '—';
+        return;
+      }
+      if (payload.error) {
+        target.textContent = 'Error';
+        target.dataset.status = 'error';
+        return;
+      }
+      const status = payload.status || payload.status_code || 'open';
+      const profit = payload.profit ?? payload.pnl ?? payload.sell_price;
+      const statusText = `${status.toString().toUpperCase()} · ${formatCurrency(profit)}`;
+      target.textContent = statusText;
+      target.dataset.status = Number(profit) >= 0 ? 'ok' : 'danger';
+    });
+    showToast('Deriv contracts synced.', 'success');
+  }
+
+  function initContractMonitor(scope) {
+    const btn = scope.querySelector('[data-contract-refresh]');
+    if (!btn) return;
+    if (btn.dataset.bound === '1') return;
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', async (event) => {
+      event.preventDefault();
+      btn.disabled = true;
+      const original = btn.textContent;
+      btn.textContent = 'Syncing...';
+      try {
+        await refreshContractProposals(scope);
+      } catch (err) {
+        showToast('Unable to sync contracts.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = original;
+      }
+    });
+  }
+
   async function silentRefresh() {
     if (refreshInFlight) return false;
 
@@ -383,7 +590,9 @@
       target.innerHTML = nextTarget.innerHTML;
       initAgeTickers(target);
       initCharts(target);
+      initChartSwitchers(target);
       initAdminActions(target);
+      initContractMonitor(target);
       return true;
     } catch (err) {
       console.warn('Silent refresh failed, keeping current content.', err);
@@ -452,7 +661,15 @@
   const initialTarget = document.getElementById(REFRESH_TARGET_ID) || document;
   initAgeTickers(initialTarget);
   initCharts(initialTarget);
+  initChartSwitchers(initialTarget);
   initAdminActions(initialTarget);
+  initContractMonitor(initialTarget);
+  initSidebarToggle();
+
+  const initialMode = document.querySelector('.mode-switch')?.dataset.executionMode;
+  if (initialMode) {
+    updateExecutionModeButtons(initialMode);
+  }
 
   const sessionChip = document.getElementById('session-chip');
   const accountDrop = document.getElementById('account-dropdown');

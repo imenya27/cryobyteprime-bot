@@ -41,6 +41,12 @@ class DashboardSettings:
         "yes",
         "on",
     }
+    use_react_ui: bool = os.getenv("DASHBOARD_USE_REACT_UI", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 @lru_cache(maxsize=1)
